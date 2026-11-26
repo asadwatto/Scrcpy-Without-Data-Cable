@@ -1,4 +1,4 @@
-name: Build & Publish Windows EXE + Installer
+name: Build & Publish AD Wireless Studio EXE
 
 on:
   push:
@@ -34,7 +34,7 @@ jobs:
           $downloadUrl = ""
           try {
             $headers = @{
-              "User-Agent" = "ScrcpyForWindowsBuilder"
+              "User-Agent" = "ADWirelessStudioBuilder"
               "Authorization" = "Bearer $env:GH_TOKEN"
             }
             $release = Invoke-RestMethod -Uri "https://api.github.com/repos/Genymobile/scrcpy/releases/latest" -Headers $headers
@@ -77,7 +77,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "release_out" | Out-Null
 
           pyinstaller --noconfirm --clean --onedir --windowed `
-            --name "ScrcpyForWindows" `
+            --name "ADWirelessStudio" `
             --icon "assets/app.ico" `
             --add-data "assets;assets" `
             --add-data "scrcpy_engine;scrcpy_engine" `
@@ -86,14 +86,14 @@ jobs:
 
           pyinstaller --noconfirm --clean --onefile --windowed `
             --distpath "release_out" `
-            --name "ScrcpyForWindows-Portable" `
+            --name "AD-Wireless-Studio-Portable" `
             --icon "assets/app.ico" `
             --add-data "assets;assets" `
             --add-data "scrcpy_engine;scrcpy_engine" `
             --collect-all customtkinter `
             app.py
 
-      - name: Build Windows Installer (ScrcpyForWindows-Setup.exe)
+      - name: Build Windows Installer (AD-Wireless-Studio-Setup.exe)
         shell: pwsh
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
@@ -106,26 +106,26 @@ jobs:
       - name: Save EXE Files to Actions Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ScrcpyForWindows-EXE-Bundle
+          name: AD-Wireless-Studio-EXE-Bundle
           path: |
-            release_out/ScrcpyForWindows-Setup.exe
-            release_out/ScrcpyForWindows-Portable.exe
+            release_out/AD-Wireless-Studio-Setup.exe
+            release_out/AD-Wireless-Studio-Portable.exe
 
       - name: Automatically Publish EXE Files to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: Scrcpy for Windows v1.0.${{ github.run_number }}
+          tag_name: v3.0.${{ github.run_number }}
+          name: AD Wireless Studio v3.0.${{ github.run_number }} (By Asad Watto)
           body: |
-            ## Scrcpy for Windows — Ready to Install & Run
-            All-in-one Windows desktop studio for Android screen mirroring, audio streaming, wireless ADB pairing, virtual controls, APK installation, and file transfer.
+            ## AD Wireless Studio v3.0 — By Asad Watto
+            Modern Windows desktop hub for Wireless Android Mirroring, True Stealth Screen-Off Control, Cross-Device Smart Download Routing, ZArchiver PC-Phone Explorer, and Fun Prank Theater.
             **Zero extra setup needed** — `scrcpy` and `adb` are pre-bundled inside!
 
             ### Download Options
-            * **`ScrcpyForWindows-Setup.exe` (Recommended Installer):** Standard 1-click Windows Setup wizard with Desktop & Start Menu shortcuts.
-            * **`ScrcpyForWindows-Portable.exe` (Direct Portable EXE):** Single standalone `.exe` — double-click to run directly without installing.
+            * **`AD-Wireless-Studio-Setup.exe` (Recommended Installer):** 1-click Windows Setup wizard with Desktop & Start Menu shortcuts.
+            * **`AD-Wireless-Studio-Portable.exe` (Direct Portable EXE):** Single standalone `.exe` — double-click to run immediately.
           files: |
-            release_out/ScrcpyForWindows-Setup.exe
-            release_out/ScrcpyForWindows-Portable.exe
+            release_out/AD-Wireless-Studio-Setup.exe
+            release_out/AD-Wireless-Studio-Portable.exe
           draft: false
           prerelease: false
