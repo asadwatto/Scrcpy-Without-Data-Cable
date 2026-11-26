@@ -1,40 +1,43 @@
-# Scrcpy for Windows v2.0
+# ⚡ AD Wireless Studio v3.0
 
 <p align="center">
-  <img src="assets/icon.png" width="110" alt="Scrcpy for Windows Icon" />
+  <img src="assets/icon.png" width="120" alt="AD Wireless Studio Logo" />
 </p>
 
 <p align="center">
-  <b>All-in-One Wireless Android Mirroring, Screen-Off Control & ZArchiver PC⇄Phone Studio</b><br/>
-  <i>Pre-bundled with Scrcpy & ADB — Download, Install, and Run!</i>
+  <b>Designed & Published by Asad Watto (@asadwatto)</b><br/>
+  <i>Next-Gen Wireless Android Mirroring • Smart PC⇄Phone Download Router • True Stealth Screen-Off Engine • ZArchiver Dual Explorer</i>
 </p>
 
 ---
 
-## Download & Install
+## 📥 Download & Install (Windows `.exe`)
 
-Open [**Releases**](../../releases/latest) on the right side of this page and download:
+Open the [**Releases**](../../releases/latest) section on the right side of this GitHub repository and download:
 
-1. **`ScrcpyForWindows-Setup.exe` *(Recommended)*** — Full Windows Installer with Desktop & Start Menu shortcuts.
-2. **`ScrcpyForWindows-Portable.exe`** — Single standalone `.exe` (no installation needed).
+1. **`AD-Wireless-Studio-Setup.exe` *(Recommended)*** — Full 1-click Windows Installer with Desktop & Start Menu shortcuts.
+2. **`AD-Wireless-Studio-Portable.exe`** — Standalone single `.exe` file (run directly with zero installation).
 
----
-
-## v2.0 Highlights
-
-* **Auto-Saved Recent IPs & Keep-Alive:** Automatically remembers every wireless IP:Port for 1-click reconnect and keeps Wi-Fi ADB alive even when the phone screen turns off.
-* **Home Wi-Fi Network Radar:** Scans your local Wi-Fi router to list active phones/devices and sends instant Wireless ADB connect / Allow prompts.
-* **ZArchiver Dual-Pane File Manager + Live Preview:**
-  * Color-coded ZArchiver icons (Folders, Images, Videos, APKs, ZIPs, Audio) with file sizes, dates, search filter, and 1-click `.zip` extraction.
-  * **Live Image Preview** sidebar for `.jpg`, `.png`, `.webp`, `.gif`, and `.bmp` photos.
-  * **Real Windows `Ctrl+C` / `Ctrl+V` Copy-Paste** between your Windows Desktop/Folders and your Android phone — works wirelessly just like a USB data cable!
-* **Control Phone Even When Screen is OFF:**
-  * **Mirror (Phone Screen OFF)** mode keeps the physical phone display black while you control everything on PC.
-  * **1-Click Wake & Auto-Unlock** (optional saved PIN), **Lock Phone**, **Scroll Up/Down**, **Next/Prev Reel**, and **PC ⇄ Phone Link/Clipboard Bridge**.
+> `scrcpy` and `adb` are pre-bundled inside — no CMD or extra driver folders needed!
 
 ---
 
-## License & Credits
+## 🚀 What's Inside v3.0
 
-* Powered by [Genymobile/scrcpy](https://github.com/Genymobile/scrcpy) and inspired by [Miuzarte/ScrcpyForAndroid](https://github.com/Miuzarte/ScrcpyForAndroid).
-* Licensed under the [Apache License 2.0](LICENSE).
+* **Modern Sidebar Dashboard & Accent Layouts:** Switch between *Cyber Emerald*, *Royal Indigo*, and *Crimson Neon* studio accents with Dark/Light modes.
+* **⚡ Smart Cross-Device Download Router:**
+  * **Phone ➔ PC Direct Interceptor:** Downloads started on your mobile browser are automatically moved straight to your PC `Downloads` folder and cleaned from mobile storage!
+  * **PC ➔ Phone Smart Prompt:** Whenever you download a file on your PC, a 1-click popup asks if you want to send it directly to your Mobile `/sdcard/Download/`.
+  * **Direct URL Downloader:** Paste or grab a link from your phone clipboard and choose whether to save directly to PC or Mobile.
+* **🕶 True Stealth Screen-Off Engine (100% Working Backend):** Keeps Android CPU & apps completely awake (`stayon` + unlocked session) while turning the physical phone panel dark (`--turn-screen-off` + 0-backlight fallback) so touches, Reels scrolling, and downloads never freeze!
+* **🗂️ ZArchiver Dual-Pane Explorer:** USB-cable style `Ctrl+C` / `Ctrl+V` file copy-paste between Windows Explorer and Android storage, with Live Image Preview and `.zip` tools.
+* **🎭 Fun Prank & Playful Freeze Lab:** Harmless, 1-click reversible friend pranks (Cyber Matrix Override screen, custom prank video launcher, Slow-Motion 10x lag, Upside-Down screen flip, Ghost Touches, and PC-controlled temporary prank freeze with instant Safety Reset).
+
+---
+
+## 👨‍💻 Author & Links
+
+* **Developer:** Asad Watto
+* **GitHub:** [github.com/asadwatto](https://github.com/asadwatto)
+* **Telegram:** [t.me/rubymods](http://t.me/rubymods)
+* **License:** [Apache License 2.0](LICENSE)

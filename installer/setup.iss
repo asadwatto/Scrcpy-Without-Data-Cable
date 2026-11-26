@@ -1,18 +1,19 @@
-; Inno Setup Script for Scrcpy for Windows v2.0
+; Inno Setup Script for AD Wireless Studio v3.0
 [Setup]
-AppId={{8F6D3A21-5C9E-4B7A-9D12-3E7B4F8A9012}
-AppName=Scrcpy for Windows
-AppVersion=2.0.0
+AppId={{9A4E7C12-8B3F-4D90-A123-7C8E9F012345}
+AppName=AD Wireless Studio
+AppVersion=3.0.0
 AppPublisher=Asad Watto
-DefaultDirName={autopf}\ScrcpyForWindows
-DefaultGroupName=Scrcpy for Windows
+AppPublisherURL=https://github.com/asadwatto
+DefaultDirName={autopf}\ADWirelessStudio
+DefaultGroupName=AD Wireless Studio
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\release_out
-OutputBaseFilename=ScrcpyForWindows-Setup
+OutputBaseFilename=AD-Wireless-Studio-Setup
 SetupIconFile=..\assets\app.ico
-UninstallDisplayIcon={app}\ScrcpyForWindows.exe
+UninstallDisplayIcon={app}\ADWirelessStudio.exe
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
@@ -24,11 +25,11 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "..\dist\ScrcpyForWindows\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\ADWirelessStudio\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Scrcpy for Windows"; Filename: "{app}\ScrcpyForWindows.exe"
-Name: "{autodesktop}\Scrcpy for Windows"; Filename: "{app}\ScrcpyForWindows.exe"; Tasks: desktopicon
+Name: "{autoprograms}\AD Wireless Studio"; Filename: "{app}\ADWirelessStudio.exe"
+Name: "{autodesktop}\AD Wireless Studio"; Filename: "{app}\ADWirelessStudio.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\ScrcpyForWindows.exe"; Description: "{cm:LaunchProgram,Scrcpy for Windows}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\ADWirelessStudio.exe"; Description: "{cm:LaunchProgram,AD Wireless Studio}"; Flags: nowait postinstall skipifsilent

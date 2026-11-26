@@ -3,38 +3,41 @@ import re
 import sys
 import json
 import time
+import shlex
 import shutil
 import socket
-import tempfile
+import struct
+import ctypes
 import datetime
 import threading
 import subprocess
-import concurrent.futures
+import zipfile
+import urllib.request
+import urllib.parse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 import customtkinter as ctk
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image
 
-APP_NAME = "Scrcpy for Windows"
-APP_VERSION = "2.0.0"
+APP_NAME = "AD Wireless Studio"
+APP_SUBTITLE = "By Asad Watto • Smart Mirror, Download Router & ZArchiver Hub"
+APP_VERSION = "3.0.0"
+AUTHOR_GITHUB = "https://github.com/asadwatto"
+AUTHOR_TELEGRAM = "http://t.me/rubymods"
+AUTHOR_EMAIL = "asadwatto6023@gmail.com"
+
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
-VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".mov", ".webm", ".3gp", ".flv"}
-AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus"}
-ARCHIVE_EXTS = {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz", ".tgz"}
-APK_EXTS = {".apk", ".xapk", ".apks"}
+VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".mov", ".webm", ".3gp"}
+AUDIO_EXTS = {".mp3", ".wav", ".aac", ".ogg", ".flac", ".m4a"}
+ARCHIVE_EXTS = {".zip", ".tar", ".gz", ".7z", ".rar"}
 
 
 def get_appdata_dir():
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    path = os.path.join(base, "ScrcpyForWindows")
-    os.makedirs(path, exist_ok=True)
-    return path
-
-
-def get_cache_dir():
-    path = os.path.join(get_appdata_dir(), "cache")
+    path = os.path.join(base, "ADWirelessStudio")
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -73,9 +76,7 @@ def resolve_bundled_engine():
         if os.path.isfile(os.path.join(bundled_engine, "scrcpy.exe")):
             persistent_engine = os.path.join(get_appdata_dir(), f"engine_{APP_VERSION}")
             marker = os.path.join(persistent_engine, ".ready")
-            if not os.path.isfile(
-                os.path.join(persistent_engine, "scrcpy.exe")
-            ) or not os.path.isfile(marker):
+            if not os.path.isfile(os.path.join(persistent_engine, "scrcpy.exe")) or not os.path.isfile(marker):
                 os.makedirs(persistent_engine, exist_ok=True)
                 shutil.copytree(bundled_engine, persistent_engine, dirs_exist_ok=True)
                 with open(marker, "w", encoding="utf-8") as mf:
@@ -88,11 +89,13 @@ def resolve_bundled_engine():
     return os.path.join(exe_dir, "scrcpy_engine")
 
 
-def human_size(num_bytes):
+def format_size(num_bytes):
     try:
         n = float(num_bytes)
     except Exception:
         return ""
+    if n <= 0:
+        return "0 B"
     for unit in ["B", "KB", "MB", "GB", "TB"]:
         if n < 1024.0 or unit == "TB":
             return f"{int(n)} B" if unit == "B" else f"{n:.1f} {unit}"
@@ -100,83 +103,227 @@ def human_size(num_bytes):
     return ""
 
 
-def make_zarchiver_icons():
-    """Creates crisp 22x22 ZArchiver-style flat color icons using PIL."""
-    specs = {
-        "up": ("#52525B", "UP"),
-        "folder": ("#F59E0B", "DIR"),
-        "image": ("#10B981", "IMG"),
-        "video": ("#8B5CF6", "VID"),
-        "audio": ("#EC4899", "MP3"),
-        "archive": ("#D97706", "ZIP"),
-        "apk": ("#22C55E", "APK"),
-        "file": ("#3B82F6", "DOC"),
-    }
-    icons = {}
-    for key, (color, tag) in specs.items():
-        img = Image.new("RGBA", (24, 22), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(img)
-        if key == "folder":
-            draw.rounded_rectangle([1, 5, 22, 20], radius=3, fill=color)
-            draw.rounded_rectangle([1, 2, 11, 8], radius=2, fill=color)
-            draw.rectangle([3, 8, 20, 10], fill="#FDE68A")
-        elif key == "up":
-            draw.rounded_rectangle([2, 3, 21, 19], radius=4, fill=color)
-            draw.polygon([(11, 6), (6, 12), (9, 12), (9, 16), (13, 16), (13, 12), (16, 12)], fill="#FFFFFF")
-        elif key == "image":
-            draw.rounded_rectangle([2, 2, 21, 19], radius=3, fill=color)
-            draw.ellipse([5, 5, 9, 9], fill="#FFFFFF")
-            draw.polygon([(4, 17), (10, 11), (14, 15), (17, 12), (20, 17)], fill="#D1FAE5")
-        elif key == "video":
-            draw.rounded_rectangle([2, 2, 21, 19], radius=3, fill=color)
-            draw.polygon([(9, 6), (9, 16), (17, 11)], fill="#FFFFFF")
-        elif key == "apk":
-            draw.rounded_rectangle([2, 2, 21, 19], radius=4, fill=color)
-            draw.ellipse([7, 7, 16, 16], fill="#FFFFFF")
-            draw.ellipse([9, 9, 11, 11], fill=color)
-            draw.ellipse([13, 9, 15, 11], fill=color)
-        elif key == "archive":
-            draw.rounded_rectangle([2, 2, 21, 19], radius=3, fill=color)
-            for y in range(4, 18, 3):
-                draw.rectangle([10, y, 13, y + 1], fill="#FEF3C7")
-        elif key == "audio":
-            draw.rounded_rectangle([2, 2, 21, 19], radius=3, fill=color)
-            draw.ellipse([6, 12, 11, 17], fill="#FFFFFF")
-            draw.rectangle([10, 5, 12, 14], fill="#FFFFFF")
-            draw.rectangle([10, 5, 16, 7], fill="#FFFFFF")
-        else:
-            draw.rounded_rectangle([3, 2, 20, 19], radius=3, fill=color)
-            draw.rectangle([6, 6, 17, 8], fill="#DBEAFE")
-            draw.rectangle([6, 10, 17, 12], fill="#DBEAFE")
-            draw.rectangle([6, 14, 13, 16], fill="#DBEAFE")
-        icons[key] = ImageTk.PhotoImage(img)
-    return icons
-
-
-def classify_file(name, is_dir):
+def file_icon_for(name, is_dir):
     if is_dir:
-        return "folder", "Folder"
+        return "📁"
     ext = os.path.splitext(name)[1].lower()
     if ext in IMAGE_EXTS:
-        return "image", f"Image ({ext})"
+        return "🖼️"
     if ext in VIDEO_EXTS:
-        return "video", f"Video ({ext})"
-    if ext in APK_EXTS:
-        return "apk", "Android APK"
-    if ext in ARCHIVE_EXTS:
-        return "archive", f"Archive ({ext})"
+        return "🎬"
     if ext in AUDIO_EXTS:
-        return "audio", f"Audio ({ext})"
-    return "file", f"File ({ext or 'bin'})"
+        return "🎵"
+    if ext in ARCHIVE_EXTS:
+        return "📦"
+    if ext == ".apk":
+        return "🤖"
+    if ext in {".pdf", ".txt", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"}:
+        return "📄"
+    return "📃"
+
+
+def get_windows_clipboard_files():
+    if sys.platform != "win32":
+        return []
+    CF_HDROP = 15
+    try:
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        shell32 = ctypes.windll.shell32
+
+        user32.OpenClipboard.argtypes = [wintypes.HWND]
+        user32.OpenClipboard.restype = wintypes.BOOL
+        user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+        user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+        user32.GetClipboardData.argtypes = [wintypes.UINT]
+        user32.GetClipboardData.restype = wintypes.HANDLE
+        user32.CloseClipboard.argtypes = []
+        user32.CloseClipboard.restype = wintypes.BOOL
+        shell32.DragQueryFileW.argtypes = [wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
+        shell32.DragQueryFileW.restype = wintypes.UINT
+
+        files = []
+        if not user32.IsClipboardFormatAvailable(CF_HDROP):
+            return []
+        if user32.OpenClipboard(None):
+            try:
+                hdrop = user32.GetClipboardData(CF_HDROP)
+                if hdrop:
+                    count = shell32.DragQueryFileW(hdrop, 0xFFFFFFFF, None, 0)
+                    for i in range(count):
+                        length = shell32.DragQueryFileW(hdrop, i, None, 0) + 1
+                        buf = ctypes.create_unicode_buffer(length)
+                        shell32.DragQueryFileW(hdrop, i, buf, length)
+                        if buf.value and os.path.exists(buf.value):
+                            files.append(buf.value)
+            finally:
+                user32.CloseClipboard()
+        return files
+    except Exception:
+        try:
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", "(Get-Clipboard -Format FileDropList).FullName"],
+                capture_output=True,
+                text=True,
+                creationflags=NO_WINDOW,
+                timeout=5,
+            )
+            return [p.strip() for p in res.stdout.splitlines() if p.strip() and os.path.exists(p.strip())]
+        except Exception:
+            return []
+
+
+def set_windows_clipboard_files(file_paths):
+    valid_paths = [os.path.abspath(p) for p in file_paths if os.path.exists(p)]
+    if not valid_paths or sys.platform != "win32":
+        return False
+    CF_HDROP = 15
+    GMEM_MOVEABLE = 0x0002
+    GMEM_ZEROINIT = 0x0040
+    try:
+        from ctypes import wintypes
+        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.windll.user32
+
+        kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+        kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+        kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalUnlock.restype = wintypes.BOOL
+        kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+        kernel32.GlobalFree.restype = wintypes.HGLOBAL
+
+        user32.OpenClipboard.argtypes = [wintypes.HWND]
+        user32.OpenClipboard.restype = wintypes.BOOL
+        user32.EmptyClipboard.argtypes = []
+        user32.EmptyClipboard.restype = wintypes.BOOL
+        user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+        user32.SetClipboardData.restype = wintypes.HANDLE
+        user32.CloseClipboard.argtypes = []
+        user32.CloseClipboard.restype = wintypes.BOOL
+
+        header = struct.pack("<IiiII", 20, 0, 0, 0, 1)
+        joined = ("\0".join(valid_paths) + "\0\0").encode("utf-16le")
+        payload = header + joined
+
+        hglobal = kernel32.GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, len(payload))
+        if not hglobal:
+            return False
+        ptr = kernel32.GlobalLock(hglobal)
+        if not ptr:
+            kernel32.GlobalFree(hglobal)
+            return False
+        ctypes.memmove(ptr, payload, len(payload))
+        kernel32.GlobalUnlock(hglobal)
+
+        if user32.OpenClipboard(None):
+            try:
+                user32.EmptyClipboard()
+                if user32.SetClipboardData(CF_HDROP, hglobal):
+                    return True
+            finally:
+                user32.CloseClipboard()
+        kernel32.GlobalFree(hglobal)
+    except Exception:
+        pass
+
+    try:
+        escaped = ",".join("'" + p.replace("'", "''") + "'" for p in valid_paths)
+        subprocess.run(
+            ["powershell", "-NoProfile", "-Command", f"Set-Clipboard -Path {escaped}"],
+            capture_output=True,
+            creationflags=NO_WINDOW,
+            timeout=6,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def parse_android_ls(output):
+    entries = []
+    pattern = re.compile(
+        r"^([dl\-cbps][rwxstST\-+@.]{9,11})\s+\d+\s+\S+\s+\S+\s+(\d+)?\s*"
+        r"(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}|\w{3}\s+\d+\s+[\d:]{4,5})\s+(.+)$"
+    )
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("total "):
+            continue
+        m = pattern.match(line)
+        if not m:
+            continue
+        perms, size_str, date_str, name_part = m.groups()
+        kind = perms[0]
+        if kind == "l" and " -> " in name_part:
+            name, _ = name_part.split(" -> ", 1)
+            is_dir = True
+        else:
+            name = name_part
+            is_dir = kind == "d"
+        name = name.strip()
+        if not name or name in (".", ".."):
+            continue
+        size_val = int(size_str) if (size_str and size_str.isdigit()) else 0
+        entries.append(
+            {"name": name, "is_dir": is_dir, "size": size_val, "date": date_str.strip()}
+        )
+    entries.sort(key=lambda x: (not x["is_dir"], x["name"].lower()))
+    return entries
+
+
+# Harmless cyber drama HTML animation pushed locally for fun friend pranks
+CYBER_DRAMA_HTML = """<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
+<title>SYSTEM OVERRIDE</title>
+<style>
+  body { margin:0; background:#020617; color:#22c55e; font-family:monospace; overflow:hidden; display:flex; flex-direction:column; justify-content:center; align-items:center; height:100vh; text-align:center; }
+  .glitch { font-size:28px; font-weight:bold; color:#ef4444; text-shadow:2px 0 #22c55e, -2px 0 #3b82f6; animation:blink 0.45s infinite; margin-bottom:12px; }
+  .box { border:2px solid #ef4444; background:rgba(15,23,42,0.92); padding:20px; width:84%; border-radius:12px; box-shadow:0 0 28px rgba(239,68,68,0.5); }
+  .bar-wrap { width:100%; background:#1e293b; height:18px; border-radius:9px; overflow:hidden; margin:14px 0; border:1px solid #22c55e; }
+  .bar { height:100%; width:0%; background:linear-gradient(90deg,#ef4444,#f59e0b,#22c55e); animation:fillup 9s infinite; }
+  .log { font-size:13px; color:#38bdf8; text-align:left; height:110px; overflow:hidden; line-height:1.5; }
+  .pin-card { margin-top:14px; padding-top:10px; border-top:1px dashed #475569; color:#facc15; font-size:14px; }
+  @keyframes blink { 0%,100%{opacity:1;} 50%{opacity:0.45;} }
+  @keyframes fillup { 0%{width:5%;} 50%{width:78%;} 90%{width:99%;} 100%{width:100%;} }
+</style>
+</head>
+<body>
+  <div class="box">
+    <div class="glitch">⚠ AD CYBER OVERRIDE ⚠</div>
+    <div>REMOTE TERMINAL SYNC IN PROGRESS...</div>
+    <div class="bar-wrap"><div class="bar"></div></div>
+    <div class="log" id="logbox">
+      > Mounting /sdcard/ partition... OK<br/>
+      > Cloning WhatsApp stickers... 88%<br/>
+      > Activating Matrix Visual Engine...<br/>
+      > Fun Prank Mode Active (AD Studio)!
+    </div>
+    <div class="pin-card">🔒 FUN PRANK SCREEN ACTIVE<br/>Ask your friend on PC to release!</div>
+  </div>
+</body>
+</html>
+"""
 
 
 DEFAULT_CONFIG = {
     "theme": "Dark",
+    "accent_preset": "Cyber Emerald",
     "custom_engine_dir": "",
-    "last_ip": "",
-    "recent_ips": [],
-    "keep_alive_screen_off": True,
-    "saved_lock_pin": "",
+    "last_wireless_ip": "",
+    "auto_reconnect_startup": True,
+    "keep_alive_wireless": True,
+    "recent_wireless": [],
+    "lockscreen_pin": "",
+    "auto_unlock_on_start": True,
+    "stealth_screen_off": True,
+    "smart_intercept_phone_dl": True,
+    "watch_pc_downloads_prompt": True,
+    "pc_download_dir": "",
     "profile": "Balanced (Default)",
     "max_size": "Default (Original)",
     "bitrate": "8M",
@@ -185,7 +332,6 @@ DEFAULT_CONFIG = {
     "audio_enabled": True,
     "audio_source": "output",
     "stay_awake": True,
-    "turn_screen_off": False,
     "always_on_top": False,
     "fullscreen": False,
     "borderless": False,
@@ -197,12 +343,6 @@ DEFAULT_CONFIG = {
 PROFILES = {
     "Balanced (Default)": {
         "max_size": "Default (Original)",
-        "bitrate": "8M",
-        "max_fps": "60",
-        "video_codec": "h264",
-    },
-    "Stealth Screen-Off Control": {
-        "max_size": "1080",
         "bitrate": "8M",
         "max_fps": "60",
         "video_codec": "h264",
@@ -227,62 +367,102 @@ PROFILES = {
     },
 }
 
+ACCENT_COLORS = {
+    "Cyber Emerald": ("#10B981", "#059669", "#064E3B"),
+    "Royal Indigo": ("#6366F1", "#4F46E5", "#1E1B4B"),
+    "Crimson Neon": ("#F43F5E", "#E11D48", "#4C0519"),
+}
+
 
 class FloatingRemoteWindow(ctk.CTkToplevel):
-    """Always-on-top compact remote with Scroll, Reels, Wake/Unlock, and Screen-Off controls."""
+    """Floating Cyber Remote Bar with Screen-Off Blackout, Scroll/Reels & Quick Keys."""
 
-    def __init__(self, app_ref):
-        super().__init__(app_ref)
-        self.app_ref = app_ref
-        self.title("Phone Remote")
-        self.geometry("165x560")
+    def __init__(self, master):
+        super().__init__(master)
+        self.app = master
+        self.title("AD Remote")
+        self.geometry("172x590")
         self.resizable(False, False)
         self.attributes("-topmost", True)
+        self.configure(fg_color="#0B0F19")
 
         ctk.CTkLabel(
-            self, text="Smart Remote", font=ctk.CTkFont(size=13, weight="bold")
-        ).pack(pady=(8, 4))
+            self, text="⚡ AD Remote", font=ctk.CTkFont(size=14, weight="bold"), text_color="#10B981"
+        ).pack(pady=(10, 4))
 
-        # Wake / Lock pair
-        top_pair = ctk.CTkFrame(self, fg_color="transparent")
-        top_pair.pack(fill="x", padx=8, pady=2)
         ctk.CTkButton(
-            top_pair,
-            text="Wake",
-            width=70,
+            self,
+            text="☀ Wake + Unlock",
             height=30,
-            fg_color="#16A34A",
-            hover_color="#15803D",
-            command=self.app_ref.wake_and_unlock_phone,
-        ).pack(side="left", padx=2)
+            width=145,
+            fg_color="#10B981",
+            hover_color="#059669",
+            text_color="#022C22",
+            font=ctk.CTkFont(weight="bold"),
+            command=self.app.wake_and_unlock_phone,
+        ).pack(pady=2, padx=8)
+
         ctk.CTkButton(
-            top_pair,
-            text="Lock",
-            width=70,
+            self,
+            text="🕶 Blackout Screen",
             height=30,
-            fg_color="#DC2626",
-            hover_color="#B91C1C",
-            command=lambda: self.app_ref.send_keyevent("223"),
-        ).pack(side="right", padx=2)
+            width=145,
+            fg_color="#6366F1",
+            hover_color="#4F46E5",
+            command=self.app.apply_stealth_blackout_now,
+        ).pack(pady=2, padx=8)
 
-        # Scroll & Reel Controls
-        ctk.CTkLabel(self, text="Scroll / Reels", font=ctk.CTkFont(size=11)).pack(pady=(4, 1))
-        for text, fn in [
-            ("Scroll Up ▲", lambda: self.app_ref.swipe_phone(540, 650, 540, 1450, 260)),
-            ("Scroll Down ▼", lambda: self.app_ref.swipe_phone(540, 1450, 540, 650, 260)),
-            ("Next Reel ⏬", lambda: self.app_ref.swipe_phone(540, 1650, 540, 320, 140)),
-            ("Prev Reel ⏫", lambda: self.app_ref.swipe_phone(540, 320, 540, 1650, 140)),
-        ]:
-            ctk.CTkButton(
-                self, text=text, height=30, width=145, fg_color="#2563EB", command=fn
-            ).pack(pady=2, padx=8)
+        ctk.CTkButton(
+            self,
+            text="🔆 Restore Screen",
+            height=28,
+            width=145,
+            fg_color="#334155",
+            hover_color="#475569",
+            command=self.app.restore_phone_display_normal,
+        ).pack(pady=2, padx=8)
 
-        ctk.CTkLabel(self, text="System Keys", font=ctk.CTkFont(size=11)).pack(pady=(6, 1))
+        ctk.CTkLabel(
+            self, text="Reels & Page Scroll", font=ctk.CTkFont(size=11, weight="bold"), text_color="#94A3B8"
+        ).pack(pady=(6, 2))
+
+        ctk.CTkButton(
+            self,
+            text="⬆ Prev Reel / Up",
+            height=32,
+            width=145,
+            fg_color="#059669",
+            hover_color="#047857",
+            command=lambda: self.app.swipe_screen("up_page"),
+        ).pack(pady=2, padx=8)
+
+        ctk.CTkButton(
+            self,
+            text="⬇ Next Reel / Down",
+            height=32,
+            width=145,
+            fg_color="#059669",
+            hover_color="#047857",
+            command=lambda: self.app.swipe_screen("down_page"),
+        ).pack(pady=2, padx=8)
+
+        lr = ctk.CTkFrame(self, fg_color="transparent")
+        lr.pack(pady=2, padx=8, fill="x")
+        ctk.CTkButton(
+            lr, text="⬅", height=28, width=68, fg_color="#1E293B", command=lambda: self.app.swipe_screen("left")
+        ).pack(side="left", padx=(0, 4))
+        ctk.CTkButton(
+            lr, text="➡", height=28, width=68, fg_color="#1E293B", command=lambda: self.app.swipe_screen("right")
+        ).pack(side="right", padx=(4, 0))
+
+        ctk.CTkLabel(
+            self, text="Hardware Keys", font=ctk.CTkFont(size=11, weight="bold"), text_color="#94A3B8"
+        ).pack(pady=(6, 2))
+
         for label, code in [
             ("Home", "3"),
             ("Back", "4"),
-            ("Recents", "187"),
-            ("Notifications", "83"),
+            ("Recent Apps", "187"),
             ("Vol +", "24"),
             ("Vol -", "25"),
         ]:
@@ -291,34 +471,38 @@ class FloatingRemoteWindow(ctk.CTkToplevel):
                 text=label,
                 height=28,
                 width=145,
-                fg_color="#374151",
-                hover_color="#4B5563",
-                command=lambda k=code: self.app_ref.send_keyevent(k),
+                fg_color="#1E293B",
+                hover_color="#334155",
+                command=lambda k=code: self.app.send_keyevent(k),
             ).pack(pady=2, padx=8)
 
         ctk.CTkButton(
             self,
-            text="Screenshot to PC",
-            height=32,
+            text="📸 Screenshot to PC",
+            height=30,
             width=145,
-            fg_color="#059669",
-            hover_color="#047857",
-            command=self.app_ref.capture_screenshot_to_pc,
+            fg_color="#2563EB",
+            hover_color="#1D4ED8",
+            command=self.app.capture_screenshot_to_pc,
         ).pack(pady=(6, 8), padx=8)
 
 
-class ScrcpyForWindowsApp(ctk.CTk):
+class ADWirelessStudioApp(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.config_path = os.path.join(get_appdata_dir(), "config.json")
+        self.config_path = os.path.join(get_appdata_dir(), "config_v3.json")
+        self.preview_cache_dir = os.path.join(get_appdata_dir(), "preview_cache")
+        self.clipboard_stage_dir = os.path.join(get_appdata_dir(), "clipboard_stage")
+        os.makedirs(self.preview_cache_dir, exist_ok=True)
+        os.makedirs(self.clipboard_stage_dir, exist_ok=True)
+
         self.cfg = self.load_config()
-
         ctk.set_appearance_mode(self.cfg.get("theme", "Dark"))
-        ctk.set_default_color_theme("blue")
 
-        self.title(f"{APP_NAME} v{APP_VERSION}")
-        self.geometry("1180x730")
-        self.minsize(1020, 640)
+        self.title(f"{APP_NAME} v{APP_VERSION} — By Asad Watto")
+        self.geometry("1240x760")
+        self.minsize(1060, 660)
+        self.configure(fg_color=("#F1F5F9", "#090D16"))
         self.apply_window_icon()
 
         custom_dir = self.cfg.get("custom_engine_dir", "")
@@ -330,34 +514,55 @@ class ScrcpyForWindowsApp(ctk.CTk):
         self.adb_path = os.path.join(self.engine_dir, "adb.exe")
         self.scrcpy_path = os.path.join(self.engine_dir, "scrcpy.exe")
 
-        self.current_remote_dir = "/sdcard/Download/"
-        self.current_pc_dir = os.path.join(os.path.expanduser("~"), "Downloads")
+        self.current_remote_dir = "/sdcard/"
+        self.current_pc_dir = os.path.join(os.path.expanduser("~"), "Desktop")
         if not os.path.isdir(self.current_pc_dir):
             self.current_pc_dir = os.path.expanduser("~")
 
-        self.remote_entries = []
-        self.pc_entries = []
-        self.internal_clipboard = None  # {"source": "phone"|"pc", "paths": [...]}
+        default_dl = os.path.join(os.path.expanduser("~"), "Downloads", "AD_Phone_Downloads")
+        self.pc_download_dir = self.cfg.get("pc_download_dir") or default_dl
+        os.makedirs(self.pc_download_dir, exist_ok=True)
+
+        self.pc_main_downloads_folder = os.path.join(os.path.expanduser("~"), "Downloads")
+        self.known_pc_downloads = set()
+        if os.path.isdir(self.pc_main_downloads_folder):
+            try:
+                self.known_pc_downloads = set(os.listdir(self.pc_main_downloads_folder))
+            except Exception:
+                pass
+
+        self.known_phone_downloads = set()
+        self.phone_dl_initialized = False
+
+        self.remote_entries_cache = []
+        self.pc_entries_cache = []
         self.floating_remote = None
+        self.auto_scroll_job = None
+        self.prank_guard_active = False
+        self.prank_pin_code = "1234"
+        self.saved_orig_brightness = None
+        self.saved_orig_mode = None
         self.preview_ctk_img = None
-        self.last_preview_local = None
-        self.wifi_scan_running = False
+        self.current_preview_local_path = None
+        self.alive = True
+        self.nav_buttons = {}
+        self.pages = {}
 
         self.recordings_dir = os.path.join(
-            os.path.expanduser("~"), "Videos", "ScrcpyForWindows"
+            os.path.expanduser("~"), "Videos", "ADWirelessStudio"
         )
         os.makedirs(self.recordings_dir, exist_ok=True)
 
-        self.z_icons = make_zarchiver_icons()
         self.configure_treeview_style()
-
-        self.build_header()
-        self.build_tabs()
-        self.build_footer()
+        self.build_modern_shell()
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
-        self.after(250, self.refresh_devices)
-        self.start_keepalive_loop()
+        self.after(250, self.startup_sequence)
+        self.after(15000, self.wireless_keepalive_tick)
+        self.after(4500, self.smart_download_watcher_tick)
+
+    def get_accent(self):
+        return ACCENT_COLORS.get(self.cfg.get("accent_preset", "Cyber Emerald"), ACCENT_COLORS["Cyber Emerald"])
 
     def apply_window_icon(self):
         ico = resource_path(os.path.join("assets", "app.ico"))
@@ -373,25 +578,26 @@ class ScrcpyForWindowsApp(ctk.CTk):
             style.theme_use("clam")
         except Exception:
             pass
+        primary, hover, dark_bg = self.get_accent()
         style.configure(
             "ZArchiver.Treeview",
-            background="#141619",
-            foreground="#F3F4F6",
-            fieldbackground="#141619",
+            background="#0F172A",
+            foreground="#F8FAFC",
+            fieldbackground="#0F172A",
             borderwidth=0,
-            rowheight=30,
+            rowheight=29,
             font=("Segoe UI", 10),
         )
         style.configure(
             "ZArchiver.Treeview.Heading",
-            background="#22262E",
-            foreground="#E5E7EB",
+            background=dark_bg,
+            foreground="#ECFDF5",
             relief="flat",
             font=("Segoe UI", 10, "bold"),
         )
         style.map(
             "ZArchiver.Treeview",
-            background=[("selected", "#1D4ED8")],
+            background=[("selected", hover)],
             foreground=[("selected", "#FFFFFF")],
         )
 
@@ -408,33 +614,44 @@ class ScrcpyForWindowsApp(ctk.CTk):
         return data
 
     def save_config(self):
-        self.cfg["keep_alive_screen_off"] = bool(self.sw_keepalive.get())
-        self.cfg["saved_lock_pin"] = self.pin_entry.get().strip()
-        self.cfg["profile"] = self.profile_var.get()
-        self.cfg["max_size"] = self.res_var.get()
-        self.cfg["bitrate"] = self.bitrate_var.get()
-        self.cfg["max_fps"] = self.fps_var.get()
-        self.cfg["video_codec"] = self.codec_var.get()
-        self.cfg["audio_enabled"] = bool(self.sw_audio.get())
-        self.cfg["audio_source"] = self.audio_src_var.get()
-        self.cfg["stay_awake"] = bool(self.sw_awake.get())
-        self.cfg["turn_screen_off"] = bool(self.sw_screen_off.get())
-        self.cfg["always_on_top"] = bool(self.sw_top.get())
-        self.cfg["fullscreen"] = bool(self.sw_fullscreen.get())
-        self.cfg["borderless"] = bool(self.sw_borderless.get())
-        self.cfg["show_touches"] = bool(self.sw_touches.get())
-        self.cfg["read_only"] = bool(self.sw_readonly.get())
-        self.cfg["record_mp4"] = bool(self.sw_record.get())
-        ip_now = self.connect_ip_entry.get().strip()
-        if ip_now:
-            self.cfg["last_ip"] = ip_now
         try:
+            self.cfg["last_wireless_ip"] = self.connect_ip_entry.get().strip()
+            self.cfg["auto_reconnect_startup"] = bool(self.sw_auto_reconnect.get())
+            self.cfg["keep_alive_wireless"] = bool(self.sw_keepalive.get())
+            self.cfg["stealth_screen_off"] = bool(self.sw_header_screen_off.get())
+            self.cfg["lockscreen_pin"] = self.pin_entry.get().strip()
+            self.cfg["auto_unlock_on_start"] = bool(self.sw_auto_unlock.get())
+            self.cfg["smart_intercept_phone_dl"] = bool(self.sw_intercept_phone_dl.get())
+            self.cfg["watch_pc_downloads_prompt"] = bool(self.sw_watch_pc_dl.get())
+            self.cfg["pc_download_dir"] = self.pc_download_dir
+            self.cfg["profile"] = self.profile_var.get()
+            self.cfg["max_size"] = self.res_var.get()
+            self.cfg["bitrate"] = self.bitrate_var.get()
+            self.cfg["max_fps"] = self.fps_var.get()
+            self.cfg["video_codec"] = self.codec_var.get()
+            self.cfg["audio_enabled"] = bool(self.sw_audio.get())
+            self.cfg["audio_source"] = self.audio_src_var.get()
+            self.cfg["stay_awake"] = bool(self.sw_awake.get())
+            self.cfg["always_on_top"] = bool(self.sw_top.get())
+            self.cfg["fullscreen"] = bool(self.sw_fullscreen.get())
+            self.cfg["borderless"] = bool(self.sw_borderless.get())
+            self.cfg["show_touches"] = bool(self.sw_touches.get())
+            self.cfg["read_only"] = bool(self.sw_readonly.get())
+            self.cfg["record_mp4"] = bool(self.sw_record.get())
             with open(self.config_path, "w", encoding="utf-8") as f:
                 json.dump(self.cfg, f, indent=2)
         except Exception:
             pass
 
     def on_close(self):
+        self.alive = False
+        self.prank_guard_active = False
+        # Safely restore screen if dimmed before closing
+        if self.saved_orig_brightness is not None and self.get_selected_serial():
+            try:
+                self.restore_phone_display_normal(blocking=True)
+            except Exception:
+                pass
         self.save_config()
         self.destroy()
 
@@ -456,1145 +673,1621 @@ class ScrcpyForWindowsApp(ctk.CTk):
             return False, str(e)
 
     def set_status(self, text):
-        self.after(0, lambda: self.status_label.configure(text=text))
+        if self.alive:
+            self.after(0, lambda: self.status_label.configure(text=text))
 
-    # ---------------- KEEP-ALIVE LOOP (WORKS EVEN WHEN PHONE IS OFF) ----------------
-    def start_keepalive_loop(self):
-        def loop():
-            while True:
-                time.sleep(18)
-                try:
-                    if not self.cfg.get("keep_alive_screen_off", True):
-                        continue
-                    if not os.path.isfile(self.adb_path):
-                        continue
-                    serial = self.get_selected_serial()
-                    last_ip = self.cfg.get("last_ip", "").strip()
-                    if serial and ":" in serial:
-                        ok, out = self.run_cmd([self.adb_path, "-s", serial, "get-state"], timeout=5)
-                        if not ok or "device" not in out:
-                            self.run_cmd([self.adb_path, "connect", serial], timeout=6)
-                    elif not serial and last_ip:
-                        # Auto reconnect last wireless device silently if phone comes back online
-                        ok, out = self.run_cmd([self.adb_path, "connect", last_ip], timeout=5)
-                        if ok and "connected to" in out.lower():
-                            self.refresh_devices()
-                except Exception:
-                    pass
+    # =========================================================================
+    # MODERN SIDEBAR STUDIO SHELL & MULTI-LAYOUT NAVIGATION
+    # =========================================================================
+    def build_modern_shell(self):
+        primary, hover, dark_bg = self.get_accent()
 
-        threading.Thread(target=loop, daemon=True).start()
+        # Root Grid: Left Sidebar (col 0) + Main Workspace (col 1)
+        self.grid_columnconfigure(0, weight=0)
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=0)
 
-    # ---------------- UI HEADER & FOOTER ----------------
-    def build_header(self):
-        top = ctk.CTkFrame(self, corner_radius=12)
-        top.pack(fill="x", padx=14, pady=(10, 5))
+        # --- LEFT SIDEBAR RAIL ---
+        self.sidebar = ctk.CTkFrame(
+            self, width=235, corner_radius=0, fg_color=("#E2E8F0", "#0F172A")
+        )
+        self.sidebar.grid(row=0, column=0, rowspan=2, sticky="nsew")
+        self.sidebar.grid_propagate(False)
+
+        brand_box = ctk.CTkFrame(self.sidebar, fg_color="transparent")
+        brand_box.pack(fill="x", padx=14, pady=(18, 12))
 
         png_path = resource_path(os.path.join("assets", "icon.png"))
         if os.path.isfile(png_path):
             try:
                 pil_img = Image.open(png_path)
-                self.logo_img = ctk.CTkImage(
-                    light_image=pil_img, dark_image=pil_img, size=(36, 36)
-                )
-                ctk.CTkLabel(top, image=self.logo_img, text="").pack(
-                    side="left", padx=(14, 6), pady=8
-                )
+                self.logo_img = ctk.CTkImage(light_image=pil_img, dark_image=pil_img, size=(42, 42))
+                ctk.CTkLabel(brand_box, image=self.logo_img, text="").pack(side="left", padx=(0, 10))
             except Exception:
                 pass
 
-        title_box = ctk.CTkFrame(top, fg_color="transparent")
-        title_box.pack(side="left", padx=(4, 10), pady=6)
+        b_txt = ctk.CTkFrame(brand_box, fg_color="transparent")
+        b_txt.pack(side="left", fill="x")
         ctk.CTkLabel(
-            title_box,
-            text="Scrcpy for Windows v2",
-            font=ctk.CTkFont(size=19, weight="bold"),
+            b_txt, text="AD Wireless", font=ctk.CTkFont(size=18, weight="bold"), text_color=primary
         ).pack(anchor="w")
         ctk.CTkLabel(
-            title_box,
-            text="Wireless Auto-Reconnect • Screen-Off Control • ZArchiver PC⇄Phone Explorer",
-            font=ctk.CTkFont(size=11),
-            text_color=("gray35", "gray70"),
+            b_txt, text="STUDIO v3.0 • ASAD", font=ctk.CTkFont(size=10, weight="bold"), text_color="gray55"
         ).pack(anchor="w")
 
-        ctk.CTkButton(
-            top,
-            text="Start Mirroring",
-            width=145,
-            height=36,
-            fg_color="#16A34A",
-            hover_color="#15803D",
-            font=ctk.CTkFont(size=13, weight="bold"),
-            command=lambda: self.launch_scrcpy(force_screen_off=False),
-        ).pack(side="right", padx=(5, 12), pady=8)
+        # Sidebar Navigation Items
+        nav_items = [
+            ("hub", "📡  Wireless & Wi-Fi Hub"),
+            ("downloads", "⚡  Smart Download Router"),
+            ("files", "🗂️  ZArchiver PC ⇄ Phone"),
+            ("controls", "🎮  Screen-Off & Scroll Pad"),
+            ("pranks", "🎭  Fun Prank & Lock Lab"),
+            ("quality", "🎬  Mirror Quality & Audio"),
+            ("terminal", "💻  ADB Shell & About AD"),
+        ]
+        for key, title in nav_items:
+            btn = ctk.CTkButton(
+                self.sidebar,
+                text=title,
+                anchor="w",
+                height=40,
+                corner_radius=10,
+                fg_color="transparent",
+                text_color=("gray15", "#E2E8F0"),
+                hover_color=("gray75", "#1E293B"),
+                font=ctk.CTkFont(size=13, weight="bold"),
+                command=lambda k=key: self.switch_page(k),
+            )
+            btn.pack(fill="x", padx=12, pady=3)
+            self.nav_buttons[key] = btn
 
+        # Emergency Unfreeze / Restore Card at Bottom of Sidebar
+        emerg_card = ctk.CTkFrame(self.sidebar, corner_radius=10, fg_color=("#CBD5E1", "#1E293B"))
+        emerg_card.pack(side="bottom", fill="x", padx=12, pady=14)
+        ctk.CTkLabel(
+            emerg_card, text="🛡 Quick Safety Reset", font=ctk.CTkFont(size=11, weight="bold")
+        ).pack(pady=(8, 2))
         ctk.CTkButton(
-            top,
-            text="Mirror (Phone Screen OFF)",
-            width=185,
-            height=36,
-            fg_color="#7C3AED",
-            hover_color="#6D28D9",
-            font=ctk.CTkFont(size=12, weight="bold"),
-            command=lambda: self.launch_scrcpy(force_screen_off=True),
-        ).pack(side="right", padx=5, pady=8)
+            emerg_card,
+            text="Restore Screen & Stop Pranks",
+            height=30,
+            fg_color="#EF4444",
+            hover_color="#DC2626",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self.stop_all_pranks_and_restore,
+        ).pack(fill="x", padx=8, pady=(2, 8))
 
-        ctk.CTkButton(
-            top, text="Refresh", width=80, height=36, command=self.refresh_devices
-        ).pack(side="right", padx=4, pady=8)
+        # --- RIGHT MAIN WORKSPACE ---
+        self.right_area = ctk.CTkFrame(self, fg_color="transparent")
+        self.right_area.grid(row=0, column=1, sticky="nsew", padx=14, pady=(12, 6))
+        self.right_area.grid_rowconfigure(1, weight=1)
+        self.right_area.grid_columnconfigure(0, weight=1)
+
+        # Top Command Header Bar
+        self.topbar = ctk.CTkFrame(
+            self.right_area, corner_radius=14, fg_color=("#FFFFFF", "#111827")
+        )
+        self.topbar.grid(row=0, column=0, sticky="ew", pady=(0, 10))
 
         self.device_var = ctk.StringVar(value="No Device Connected")
         self.device_menu = ctk.CTkOptionMenu(
-            top,
+            self.topbar,
             variable=self.device_var,
             values=["No Device Connected"],
-            width=220,
+            width=225,
             height=36,
-            command=lambda _v: self.on_device_changed(),
+            fg_color="#1E293B",
+            button_color="#334155",
         )
-        self.device_menu.pack(side="right", padx=5, pady=8)
+        self.device_menu.pack(side="left", padx=(14, 6), pady=10)
 
-    def build_footer(self):
-        bar = ctk.CTkFrame(self, height=28, corner_radius=8)
-        bar.pack(fill="x", padx=14, pady=(0, 8))
+        ctk.CTkButton(
+            self.topbar,
+            text="🔄 Refresh",
+            width=88,
+            height=36,
+            fg_color="#334155",
+            hover_color="#475569",
+            command=self.refresh_devices,
+        ).pack(side="left", padx=4, pady=10)
+
+        self.sw_header_screen_off = ctk.CTkSwitch(
+            self.topbar,
+            text="Stealth Screen-OFF Mode (Phone Black, Backend 100% ON)",
+            progress_color=primary,
+            font=ctk.CTkFont(size=12, weight="bold"),
+        )
+        if self.cfg.get("stealth_screen_off", True):
+            self.sw_header_screen_off.select()
+        self.sw_header_screen_off.pack(side="left", padx=14, pady=10)
+
+        ctk.CTkButton(
+            self.topbar,
+            text="▶ Launch Mirror",
+            width=155,
+            height=38,
+            fg_color=primary,
+            hover_color=hover,
+            text_color="#022C22" if self.cfg.get("accent_preset") == "Cyber Emerald" else "#FFFFFF",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            command=self.launch_scrcpy,
+        ).pack(side="right", padx=(6, 14), pady=10)
+
+        # Page Container
+        self.page_container = ctk.CTkFrame(self.right_area, fg_color="transparent")
+        self.page_container.grid(row=1, column=0, sticky="nsew")
+        self.page_container.grid_rowconfigure(0, weight=1)
+        self.page_container.grid_columnconfigure(0, weight=1)
+
+        for key in ["hub", "downloads", "files", "controls", "pranks", "quality", "terminal"]:
+            frame = ctk.CTkFrame(self.page_container, fg_color="transparent")
+            frame.grid(row=0, column=0, sticky="nsew")
+            self.pages[key] = frame
+
+        self.setup_hub_page(self.pages["hub"])
+        self.setup_downloads_page(self.pages["downloads"])
+        self.setup_files_page(self.pages["files"])
+        self.setup_controls_page(self.pages["controls"])
+        self.setup_pranks_page(self.pages["pranks"])
+        self.setup_quality_page(self.pages["quality"])
+        self.setup_terminal_about_page(self.pages["terminal"])
+
+        # Footer Status Bar
+        footer = ctk.CTkFrame(self, height=28, corner_radius=8, fg_color=("#E2E8F0", "#0F172A"))
+        footer.grid(row=1, column=1, sticky="ew", padx=14, pady=(0, 10))
         engine_ok = os.path.isfile(self.scrcpy_path) and os.path.isfile(self.adb_path)
-        init_msg = (
-            "Ready — Built-in Scrcpy & ADB active. Tip: Use Ctrl+C / Ctrl+V inside File Manager just like USB cable!"
+        msg = (
+            f"{APP_NAME} Ready — Stealth Screen-Off Engine & Smart PC⇄Phone Download Router Active!"
             if engine_ok
-            else "Engine check: Built-in scrcpy/adb not detected yet."
+            else "Engine check: Built-in scrcpy/adb not detected yet (select folder in ADB & About tab if running raw .py)."
         )
-        self.status_label = ctk.CTkLabel(
-            bar, text=init_msg, font=ctk.CTkFont(size=12), anchor="w"
-        )
+        self.status_label = ctk.CTkLabel(footer, text=msg, font=ctk.CTkFont(size=12), anchor="w")
         self.status_label.pack(side="left", padx=12, pady=3)
 
-    def build_tabs(self):
-        self.tabs = ctk.CTkTabview(self)
-        self.tabs.pack(fill="both", expand=True, padx=14, pady=(0, 6))
+        self.switch_page("hub")
 
-        self.tab_devices = self.tabs.add("Devices & Wi-Fi Radar")
-        self.tab_files = self.tabs.add("File Manager (ZArchiver)")
-        self.tab_controls = self.tabs.add("Virtual Buttons & Screen-Off")
-        self.tab_options = self.tabs.add("Scrcpy Options")
-        self.tab_terminal = self.tabs.add("ADB Terminal")
-        self.tab_about = self.tabs.add("Settings & Guide")
+    def switch_page(self, key):
+        primary, hover, _ = self.get_accent()
+        for k, btn in self.nav_buttons.items():
+            if k == key:
+                btn.configure(fg_color=primary, text_color="#022C22" if primary == "#10B981" else "#FFFFFF")
+            else:
+                btn.configure(fg_color="transparent", text_color=("gray15", "#E2E8F0"))
+        self.pages[key].tkraise()
 
-        self.setup_devices_tab()
-        self.setup_files_tab()
-        self.setup_controls_tab()
-        self.setup_options_tab()
-        self.setup_terminal_tab()
-        self.setup_about_tab()
+    # =========================================================================
+    # PAGE 1: WIRELESS & WI-FI HUB
+    # =========================================================================
+    def setup_hub_page(self, parent):
+        parent.columnconfigure(0, weight=5)
+        parent.columnconfigure(1, weight=6)
+        parent.rowconfigure(0, weight=1)
 
-    # ---------------- TAB 1: DEVICES, RECENT IPs & HOME WI-FI SCANNER ----------------
-    def setup_devices_tab(self):
-        main_grid = ctk.CTkFrame(self.tab_devices, fg_color="transparent")
-        main_grid.pack(fill="both", expand=True, padx=4, pady=4)
-        main_grid.columnconfigure(0, weight=5)
-        main_grid.columnconfigure(1, weight=6)
-        main_grid.rowconfigure(1, weight=1)
+        left_col = ctk.CTkFrame(parent, fg_color="transparent")
+        left_col.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
 
-        # Top-Left: Wireless Connect + Auto-Saved Recent IPs
-        conn_card = ctk.CTkFrame(main_grid, corner_radius=10)
-        conn_card.grid(row=0, column=0, sticky="nsew", padx=6, pady=5)
+        conn_card = ctk.CTkFrame(left_col, corner_radius=14, fg_color=("#FFFFFF", "#111827"))
+        conn_card.pack(fill="x", pady=(0, 8))
 
         ctk.CTkLabel(
             conn_card,
-            text="Wireless ADB & Auto-Saved Recent IPs",
-            font=ctk.CTkFont(size=15, weight="bold"),
-        ).pack(anchor="w", padx=12, pady=(10, 4))
+            text="📡 Wireless ADB Connect (Auto-Saved History)",
+            font=ctk.CTkFont(size=14, weight="bold"),
+        ).pack(anchor="w", padx=14, pady=(12, 4))
 
         ip_row = ctk.CTkFrame(conn_card, fg_color="transparent")
-        ip_row.pack(fill="x", padx=12, pady=4)
-
-        self.connect_ip_entry = ctk.CTkEntry(
-            ip_row, placeholder_text="e.g. 192.168.1.15:5555"
-        )
-        if self.cfg.get("last_ip"):
-            self.connect_ip_entry.insert(0, self.cfg["last_ip"])
+        ip_row.pack(fill="x", padx=14, pady=4)
+        self.connect_ip_entry = ctk.CTkEntry(ip_row, placeholder_text="e.g. 192.168.1.15:5555", height=34)
+        if self.cfg.get("last_wireless_ip"):
+            self.connect_ip_entry.insert(0, self.cfg["last_wireless_ip"])
         self.connect_ip_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.connect_ip_entry.bind("<Return>", lambda _e: self.wireless_connect())
 
         ctk.CTkButton(
             ip_row,
             text="Connect & Save",
             width=125,
-            fg_color="#16A34A",
-            hover_color="#15803D",
+            height=34,
+            fg_color="#10B981",
+            hover_color="#059669",
+            text_color="#022C22",
+            font=ctk.CTkFont(weight="bold"),
             command=self.wireless_connect,
         ).pack(side="right")
 
-        action_row = ctk.CTkFrame(conn_card, fg_color="transparent")
-        action_row.pack(fill="x", padx=12, pady=4)
+        sw_row = ctk.CTkFrame(conn_card, fg_color="transparent")
+        sw_row.pack(fill="x", padx=14, pady=4)
+        self.sw_auto_reconnect = ctk.CTkSwitch(sw_row, text="Auto-Connect on Startup")
+        if self.cfg.get("auto_reconnect_startup", True):
+            self.sw_auto_reconnect.select()
+        self.sw_auto_reconnect.pack(side="left", padx=(0, 12))
+
+        self.sw_keepalive = ctk.CTkSwitch(sw_row, text="Keep Backend Awake (Screen OFF)")
+        if self.cfg.get("keep_alive_wireless", True):
+            self.sw_keepalive.select()
+        self.sw_keepalive.pack(side="left")
+
+        btn_row = ctk.CTkFrame(conn_card, fg_color="transparent")
+        btn_row.pack(fill="x", padx=14, pady=(6, 12))
         ctk.CTkButton(
-            action_row,
-            text="1-Click USB -> Wi-Fi Mode",
+            btn_row,
+            text="⚡ 1-Click USB ➔ Wi-Fi Permanent Switch",
+            height=34,
             fg_color="#2563EB",
             hover_color="#1D4ED8",
             command=self.auto_switch_usb_to_wifi,
         ).pack(side="left", expand=True, fill="x", padx=(0, 4))
         ctk.CTkButton(
-            action_row,
-            text="Disconnect All",
-            width=110,
-            fg_color="#DC2626",
-            hover_color="#B91C1C",
+            btn_row,
+            text="Disconnect",
+            width=100,
+            height=34,
+            fg_color="#EF4444",
+            hover_color="#DC2626",
             command=self.disconnect_all,
         ).pack(side="right", padx=(4, 0))
 
-        self.sw_keepalive = ctk.CTkSwitch(
-            conn_card,
-            text="Keep Connected Even When Phone Screen is OFF",
-            command=self.apply_phone_stay_alive_policy,
-        )
-        if self.cfg.get("keep_alive_screen_off", True):
-            self.sw_keepalive.select()
-        self.sw_keepalive.pack(anchor="w", padx=12, pady=(4, 6))
-
+        # Recent Saved IPs Card
+        rec_card = ctk.CTkFrame(left_col, corner_radius=14, fg_color=("#FFFFFF", "#111827"))
+        rec_card.pack(fill="both", expand=True, pady=(0, 8))
+        rec_hdr = ctk.CTkFrame(rec_card, fg_color="transparent")
+        rec_hdr.pack(fill="x", padx=14, pady=(10, 2))
         ctk.CTkLabel(
-            conn_card,
-            text="Recent & Saved IPs (1-Click Reconnect):",
-            font=ctk.CTkFont(size=12, weight="bold"),
-        ).pack(anchor="w", padx=12, pady=(4, 2))
-
-        self.recent_ips_frame = ctk.CTkScrollableFrame(conn_card, height=115)
-        self.recent_ips_frame.pack(fill="x", padx=12, pady=(2, 10))
-        self.render_recent_ips()
-
-        # Top-Right: Home Wi-Fi Devices Radar + Android 11+ Pairing
-        right_card = ctk.CTkFrame(main_grid, corner_radius=10)
-        right_card.grid(row=0, column=1, sticky="nsew", padx=6, pady=5)
-
-        radar_hdr = ctk.CTkFrame(right_card, fg_color="transparent")
-        radar_hdr.pack(fill="x", padx=12, pady=(10, 4))
-        ctk.CTkLabel(
-            radar_hdr,
-            text="Home Wi-Fi Connected Devices",
-            font=ctk.CTkFont(size=15, weight="bold"),
+            rec_hdr,
+            text="🕒 Recent & Saved Phones (1-Click Connect)",
+            font=ctk.CTkFont(size=13, weight="bold"),
         ).pack(side="left")
         ctk.CTkButton(
-            radar_hdr,
-            text="Scan My Wi-Fi Network",
-            width=165,
-            fg_color="#0284C7",
-            hover_color="#0369A1",
-            command=self.scan_home_wifi_devices,
+            rec_hdr,
+            text="Clear",
+            width=65,
+            height=24,
+            fg_color="#334155",
+            command=self.clear_recent_ips,
         ).pack(side="right")
 
-        ctk.CTkLabel(
-            right_card,
-            text="Click 'Connect / Prompt' on your phone's IP to send an ADB Allow prompt or connect instantly:",
-            font=ctk.CTkFont(size=11),
-            text_color=("gray35", "gray70"),
-        ).pack(anchor="w", padx=12, pady=(0, 4))
-
-        self.wifi_list_frame = ctk.CTkScrollableFrame(right_card, height=130)
-        self.wifi_list_frame.pack(fill="x", padx=12, pady=4)
-        ctk.CTkLabel(
-            self.wifi_list_frame,
-            text="Click 'Scan My Wi-Fi Network' to list phones & devices on your home router.",
-            text_color="gray60",
-        ).pack(anchor="w", padx=6, pady=8)
-
-        # Compact Android 11+ Wireless Pairing bar
-        pair_bar = ctk.CTkFrame(right_card, corner_radius=8)
-        pair_bar.pack(fill="x", padx=12, pady=(6, 10))
-        ctk.CTkLabel(
-            pair_bar, text="Android 11+ Pair:", font=ctk.CTkFont(size=12, weight="bold")
-        ).pack(side="left", padx=(8, 4), pady=8)
-        self.pair_ip_entry = ctk.CTkEntry(
-            pair_bar, placeholder_text="Pair IP:Port", width=155
-        )
-        self.pair_ip_entry.pack(side="left", padx=3, pady=8)
-        self.pair_code_entry = ctk.CTkEntry(
-            pair_bar, placeholder_text="6-Digit Code", width=105
-        )
-        self.pair_code_entry.pack(side="left", padx=3, pady=8)
-        ctk.CTkButton(
-            pair_bar, text="Pair", width=75, command=self.wireless_pair
-        ).pack(side="left", padx=(4, 8), pady=8)
-
-        # Bottom Log Box
-        self.device_status_box = ctk.CTkTextbox(
-            main_grid, height=120, font=ctk.CTkFont(family="Consolas", size=12)
-        )
-        self.device_status_box.grid(
-            row=1, column=0, columnspan=2, sticky="nsew", padx=6, pady=(4, 4)
-        )
-
-    def add_recent_ip(self, addr, label=""):
-        addr = addr.strip()
-        if not addr:
-            return
-        self.cfg["last_ip"] = addr
-        recents = list(self.cfg.get("recent_ips", []))
-        recents = [item for item in recents if item.get("ip") != addr]
-        recents.insert(
-            0,
-            {
-                "ip": addr,
-                "label": label or "Saved Phone",
-                "time": datetime.datetime.now().strftime("%d %b %H:%M"),
-            },
-        )
-        self.cfg["recent_ips"] = recents[:12]
-        self.save_config()
-        self.after(0, self.render_recent_ips)
-
-    def remove_recent_ip(self, addr):
-        self.cfg["recent_ips"] = [
-            item for item in self.cfg.get("recent_ips", []) if item.get("ip") != addr
-        ]
-        self.save_config()
+        self.recent_list_frame = ctk.CTkScrollableFrame(rec_card, height=130, fg_color="transparent")
+        self.recent_list_frame.pack(fill="both", expand=True, padx=10, pady=(2, 8))
         self.render_recent_ips()
 
-    def render_recent_ips(self):
-        for child in self.recent_ips_frame.winfo_children():
-            child.destroy()
-        recents = self.cfg.get("recent_ips", [])
-        if not recents:
-            ctk.CTkLabel(
-                self.recent_ips_frame,
-                text="No saved IPs yet — connect once and it will stay saved here forever.",
-                text_color="gray60",
-                font=ctk.CTkFont(size=11),
-            ).pack(anchor="w", padx=6, pady=6)
-            return
-
-        for entry in recents:
-            ip_val = entry.get("ip", "")
-            lbl = entry.get("label", "")
-            row = ctk.CTkFrame(self.recent_ips_frame, corner_radius=6)
-            row.pack(fill="x", padx=2, pady=2)
-            ctk.CTkLabel(
-                row,
-                text=f"{ip_val}   ({lbl})",
-                font=ctk.CTkFont(family="Consolas", size=12, weight="bold"),
-            ).pack(side="left", padx=8, pady=4)
-            ctk.CTkButton(
-                row,
-                text="✕",
-                width=28,
-                height=24,
-                fg_color="#4B5563",
-                hover_color="#DC2626",
-                command=lambda a=ip_val: self.remove_recent_ip(a),
-            ).pack(side="right", padx=(2, 6), pady=4)
-            ctk.CTkButton(
-                row,
-                text="Reconnect",
-                width=88,
-                height=24,
-                fg_color="#16A34A",
-                hover_color="#15803D",
-                command=lambda a=ip_val: self.quick_reconnect_ip(a),
-            ).pack(side="right", padx=3, pady=4)
-
-    def quick_reconnect_ip(self, addr):
-        self.connect_ip_entry.delete(0, "end")
-        self.connect_ip_entry.insert(0, addr)
-        self.wireless_connect(addr)
-
-    def get_local_ipv4(self):
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("8.8.8.8", 80))
-            ip = s.getsockname()[0]
-            s.close()
-            return ip
-        except Exception:
-            return None
-
-    def scan_home_wifi_devices(self):
-        if self.wifi_scan_running:
-            return
-        self.wifi_scan_running = True
-
-        for child in self.wifi_list_frame.winfo_children():
-            child.destroy()
+        # Android 11+ Pairing Card
+        pair_card = ctk.CTkFrame(left_col, corner_radius=14, fg_color=("#FFFFFF", "#111827"))
+        pair_card.pack(fill="x")
         ctk.CTkLabel(
-            self.wifi_list_frame,
-            text="Scanning home Wi-Fi network for phones & open ADB ports...",
-            text_color="#38BDF8",
-        ).pack(anchor="w", padx=6, pady=8)
+            pair_card,
+            text="🔑 Android 11+ First-Time 6-Digit Pairing",
+            font=ctk.CTkFont(size=13, weight="bold"),
+        ).pack(anchor="w", padx=14, pady=(10, 2))
+        p_row = ctk.CTkFrame(pair_card, fg_color="transparent")
+        p_row.pack(fill="x", padx=14, pady=(2, 12))
+        self.pair_ip_entry = ctk.CTkEntry(p_row, placeholder_text="Pairing IP:Port")
+        self.pair_ip_entry.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        self.pair_code_entry = ctk.CTkEntry(p_row, placeholder_text="6-Digit Code", width=105)
+        self.pair_code_entry.pack(side="left", padx=4)
+        ctk.CTkButton(p_row, text="Pair", width=75, fg_color="#6366F1", command=self.wireless_pair).pack(
+            side="right", padx=(4, 0)
+        )
 
-        def worker():
-            found = {}
-            local_ip = self.get_local_ipv4()
+        # RIGHT COLUMN: HOME WI-FI RADAR
+        right_col = ctk.CTkFrame(parent, fg_color="transparent")
+        right_col.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
 
-            # 1. Check ADB mDNS wireless debugging services first
-            if os.path.isfile(self.adb_path):
-                ok_m, mdns_out = self.run_cmd([self.adb_path, "mdns", "services"], timeout=5)
-                if ok_m:
-                    for line in mdns_out.splitlines():
-                        m = re.search(r"(\d+\.\d+\.\d+\.\d+):(\d+)", line)
-                        if m:
-                            ip_h, port_h = m.group(1), int(m.group(2))
-                            found[ip_h] = {
-                                "ip": ip_h,
-                                "port": port_h,
-                                "adb_open": True,
-                                "tag": f"Android Wireless ADB (:{port_h})",
-                            }
+        wifi_card = ctk.CTkFrame(right_col, corner_radius=14, fg_color=("#FFFFFF", "#111827"))
+        wifi_card.pack(fill="both", expand=True, pady=(0, 8))
 
-            # 2. Fast subnet ping/port probe + ARP cache read
-            if local_ip and "." in local_ip:
-                prefix = ".".join(local_ip.split(".")[:3])
+        w_hdr = ctk.CTkFrame(wifi_card, fg_color="transparent")
+        w_hdr.pack(fill="x", padx=14, pady=(12, 4))
+        ctk.CTkLabel(
+            w_hdr,
+            text="🌐 Home Wi-Fi Device Radar",
+            font=ctk.CTkFont(size=14, weight="bold"),
+        ).pack(side="left")
 
-                def probe_host(host_ip):
-                    if host_ip == local_ip:
-                        return None
-                    # Check TCP 5555 (ADB) quickly
-                    try:
-                        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-                            sock.settimeout(0.22)
-                            if sock.connect_ex((host_ip, 5555)) == 0:
-                                return (host_ip, 5555, True)
-                    except Exception:
-                        pass
-                    # Light TCP probe on 62078/8080/5353 to populate ARP table fast without slow ping
-                    for p in (5555, 8080):
-                        try:
-                            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s2:
-                                s2.settimeout(0.08)
-                                s2.connect_ex((host_ip, p))
-                        except Exception:
-                            pass
-                    return None
-
-                # Also fire ultra-fast Windows ping -n 1 -w 120 across subnet in pool
-                def ping_and_check(i):
-                    h_ip = f"{prefix}.{i}"
-                    if h_ip == local_ip:
-                        return None
-                    try:
-                        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-                            sock.settimeout(0.18)
-                            if sock.connect_ex((h_ip, 5555)) == 0:
-                                return (h_ip, 5555, True)
-                    except Exception:
-                        pass
-                    if sys.platform.startswith("win"):
-                        res = subprocess.run(
-                            ["ping", "-n", "1", "-w", "140", h_ip],
-                            capture_output=True,
-                            text=True,
-                            stdin=subprocess.DEVNULL,
-                            creationflags=NO_WINDOW,
-                        )
-                        if "TTL=" in (res.stdout or "").upper():
-                            return (h_ip, 5555, False)
-                    return None
-
-                with concurrent.futures.ThreadPoolExecutor(max_workers=64) as ex:
-                    futures = [ex.submit(ping_and_check, i) for i in range(1, 255)]
-                    for fut in concurrent.futures.as_completed(futures):
-                        res = fut.result()
-                        if res:
-                            ip_h, port_h, is_adb = res
-                            if ip_h not in found or is_adb:
-                                found[ip_h] = {
-                                    "ip": ip_h,
-                                    "port": port_h,
-                                    "adb_open": is_adb,
-                                    "tag": "ADB Port 5555 Ready!" if is_adb else "Active on Home Wi-Fi",
-                                }
-
-                # Parse arp -a for any phone blocking ICMP ping
-                ok_a, arp_out = self.run_cmd(["arp", "-a"], timeout=5)
-                if ok_a:
-                    for line in arp_out.splitlines():
-                        m = re.search(
-                            r"(\d+\.\d+\.\d+\.\d+)\s+([0-9a-fA-F-]{17})\s+dynamic", line
-                        )
-                        if m:
-                            ip_a, mac_a = m.group(1), m.group(2)
-                            if ip_a.startswith(prefix + ".") and ip_a != local_ip and not ip_a.endswith(".255"):
-                                if ip_a not in found:
-                                    found[ip_a] = {
-                                        "ip": ip_a,
-                                        "port": 5555,
-                                        "adb_open": False,
-                                        "tag": f"Wi-Fi Device ({mac_a})",
-                                    }
-
-            items = sorted(
-                found.values(),
-                key=lambda x: (not x["adb_open"], [int(p) for p in x["ip"].split(".")]),
-            )
-
-            def render_wifi():
-                self.wifi_scan_running = False
-                for child in self.wifi_list_frame.winfo_children():
-                    child.destroy()
-                if not items:
-                    ctk.CTkLabel(
-                        self.wifi_list_frame,
-                        text="No other devices detected on this Wi-Fi subnet.",
-                        text_color="gray60",
-                    ).pack(anchor="w", padx=6, pady=6)
-                    return
-
-                for dev in items:
-                    row = ctk.CTkFrame(self.wifi_list_frame, corner_radius=6)
-                    row.pack(fill="x", padx=2, pady=2)
-                    badge_col = "#22C55E" if dev["adb_open"] else "#9CA3AF"
-                    ctk.CTkLabel(
-                        row,
-                        text=f"{dev['ip']}   —   {dev['tag']}",
-                        text_color=badge_col,
-                        font=ctk.CTkFont(family="Consolas", size=12, weight="bold"),
-                    ).pack(side="left", padx=8, pady=4)
-                    target = f"{dev['ip']}:{dev['port']}"
-                    ctk.CTkButton(
-                        row,
-                        text="Connect / Prompt",
-                        width=125,
-                        height=25,
-                        fg_color="#16A34A" if dev["adb_open"] else "#2563EB",
-                        command=lambda t=target, ip_only=dev["ip"]: self.connect_or_prompt_wifi_device(t, ip_only),
-                    ).pack(side="right", padx=6, pady=4)
-
-                self.set_status(f"Wi-Fi Scan complete: {len(items)} device(s) found on home network.")
-
-            self.after(0, render_wifi)
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def connect_or_prompt_wifi_device(self, addr, ip_only):
-        self.connect_ip_entry.delete(0, "end")
-        self.connect_ip_entry.insert(0, addr)
-
-        def worker():
-            self.set_status(f"Sending Wireless ADB request to {addr}...")
-            if sys.platform.startswith("win"):
-                subprocess.run(
-                    ["ping", "-n", "1", "-w", "300", ip_only],
-                    capture_output=True,
-                    stdin=subprocess.DEVNULL,
-                    creationflags=NO_WINDOW,
-                )
-            ok, out = self.run_cmd([self.adb_path, "connect", addr], timeout=10)
-            self.log_device_box(f"[{addr}] {out}")
-            low = out.lower()
-            if "connected" in low or "already connected" in low:
-                self.add_recent_ip(addr, "Wi-Fi Phone")
-                self.set_status(
-                    f"Connected to {addr}! Check your phone screen if 'Allow Debugging' popup appears."
-                )
-                self.refresh_devices()
-            elif "unauthorized" in low or "failed to authenticate" in low:
-                self.add_recent_ip(addr, "Wi-Fi Phone")
-                self.set_status(
-                    f"Notification sent to {ip_only}! Tap 'Allow' on your phone screen now."
-                )
-                self.refresh_devices()
-            else:
-                self.set_status(
-                    f"{ip_only} responded on Wi-Fi, but port 5555 is closed. Enable Wireless Debugging (Pair) or connect USB once."
-                )
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    # ---------------- TAB 2: ZARCHIVER DUAL-PANE FILE MANAGER + PREVIEW + COPY/PASTE ----------------
-    def setup_files_tab(self):
-        # Top Action & ZArchiver Quick Jump Bar
-        top_bar = ctk.CTkFrame(self.tab_files, fg_color="transparent")
-        top_bar.pack(fill="x", padx=6, pady=(4, 2))
+        self.btn_scan_wifi = ctk.CTkButton(
+            w_hdr,
+            text="🔍 Scan Home Wi-Fi",
+            width=145,
+            height=32,
+            fg_color="#10B981",
+            hover_color="#059669",
+            text_color="#022C22",
+            font=ctk.CTkFont(weight="bold"),
+            command=self.scan_home_wifi_devices,
+        )
+        self.btn_scan_wifi.pack(side="right")
 
         ctk.CTkLabel(
-            top_bar, text="Phone Quick Jump:", font=ctk.CTkFont(size=12, weight="bold")
-        ).pack(side="left", padx=(4, 6))
-        for name, path in [
-            ("Internal Storage", "/sdcard/"),
-            ("Download", "/sdcard/Download/"),
-            ("DCIM / Camera", "/sdcard/DCIM/Camera/"),
-            ("Pictures", "/sdcard/Pictures/"),
-            ("WhatsApp Media", "/sdcard/Android/media/com.whatsapp/WhatsApp/Media/"),
-            ("Movies", "/sdcard/Movies/"),
-        ]:
-            ctk.CTkButton(
-                top_bar,
-                text=name,
-                height=27,
-                width=112,
-                fg_color="#27272A",
-                hover_color="#3F3F46",
-                command=lambda p=path: self.jump_to_remote_path(p),
-            ).pack(side="left", padx=2)
+            wifi_card,
+            text="Discovers active phones on your Wi-Fi router. Click any phone to trigger the ADB Allow prompt or connection notification.",
+            font=ctk.CTkFont(size=11),
+            text_color="gray55",
+            wraplength=500,
+            justify="left",
+        ).pack(anchor="w", padx=14, pady=(0, 4))
 
-        # Search filter on right
-        self.file_search_var = tk.StringVar()
-        self.file_search_var.trace_add("write", lambda *_: self.render_phone_tree())
-        ctk.CTkEntry(
-            top_bar,
-            textvariable=self.file_search_var,
-            placeholder_text="Search phone folder...",
-            width=180,
-            height=27,
-        ).pack(side="right", padx=4)
+        self.wifi_scan_frame = ctk.CTkScrollableFrame(wifi_card, height=220, fg_color="transparent")
+        self.wifi_scan_frame.pack(fill="both", expand=True, padx=10, pady=(2, 10))
+        ctk.CTkLabel(
+            self.wifi_scan_frame,
+            text="Click 'Scan Home Wi-Fi' above to list devices connected to your router.",
+            text_color="gray55",
+        ).pack(pady=30)
 
-        # ZArchiver Copy/Paste/Transfer Toolbar
-        action_bar = ctk.CTkFrame(self.tab_files, corner_radius=8)
-        action_bar.pack(fill="x", padx=6, pady=4)
+        self.device_status_box = ctk.CTkTextbox(
+            right_col, height=110, corner_radius=12, font=ctk.CTkFont(family="Consolas", size=11)
+        )
+        self.device_status_box.pack(fill="x")
+
+    # =========================================================================
+    # PAGE 2: SMART CROSS-DEVICE DOWNLOAD ROUTER (PHONE ➔ PC & PC ➔ PHONE)
+    # =========================================================================
+    def setup_downloads_page(self, parent):
+        parent.columnconfigure((0, 1), weight=1)
+        parent.rowconfigure(1, weight=1)
+
+        # TOP CARD: DIRECT SMART URL DOWNLOAD LAUNCHER (ASK WHERE TO SAVE!)
+        url_card = ctk.CTkFrame(parent, corner_radius=14, fg_color=("#FFFFFF", "#111827"))
+        url_card.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 10))
+
+        ctk.CTkLabel(
+            url_card,
+            text="⚡ AD Smart Cross-Device Download Center (Zero Mobile Storage Waste!)",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color="#10B981",
+        ).pack(anchor="w", padx=16, pady=(12, 2))
+
+        ctk.CTkLabel(
+            url_card,
+            text="Paste any file URL (or grab link copied on your Phone) and choose whether to save it directly on PC, directly on Phone, or Both!",
+            font=ctk.CTkFont(size=11),
+            text_color="gray55",
+        ).pack(anchor="w", padx=16, pady=(0, 8))
+
+        u_row = ctk.CTkFrame(url_card, fg_color="transparent")
+        u_row.pack(fill="x", padx=16, pady=(0, 8))
+        self.dl_url_entry = ctk.CTkEntry(
+            u_row, placeholder_text="Paste direct download link (https://...) or click 'Grab Link from Phone'", height=36
+        )
+        self.dl_url_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
 
         ctk.CTkButton(
-            action_bar,
-            text="Send PC File -> Phone >>",
-            height=30,
-            fg_color="#16A34A",
-            hover_color="#15803D",
-            command=self.send_selected_pc_to_phone,
-        ).pack(side="left", padx=(8, 4), pady=5)
+            u_row,
+            text="📱 Grab Phone Clipboard Link",
+            height=36,
+            fg_color="#334155",
+            hover_color="#475569",
+            command=self.grab_phone_link_for_download,
+        ).pack(side="right")
+
+        act_row = ctk.CTkFrame(url_card, fg_color="transparent")
+        act_row.pack(fill="x", padx=16, pady=(2, 14))
+        act_row.columnconfigure((0, 1, 2), weight=1)
 
         ctk.CTkButton(
-            action_bar,
-            text="<< Send Phone File -> PC",
-            height=30,
+            act_row,
+            text="💻 Download Direct to PC (Skip Phone Storage)",
+            height=40,
+            fg_color="#10B981",
+            hover_color="#059669",
+            text_color="#022C22",
+            font=ctk.CTkFont(weight="bold"),
+            command=lambda: self.start_smart_url_download(target="pc"),
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        ctk.CTkButton(
+            act_row,
+            text="📱 Download Direct to Phone (/sdcard/Download)",
+            height=40,
             fg_color="#2563EB",
             hover_color="#1D4ED8",
-            command=self.send_selected_phone_to_pc,
-        ).pack(side="left", padx=4, pady=5)
+            font=ctk.CTkFont(weight="bold"),
+            command=lambda: self.start_smart_url_download(target="phone"),
+        ).grid(row=0, column=1, sticky="ew", padx=6)
 
         ctk.CTkButton(
-            action_bar,
-            text="Copy Phone File (Ctrl+C)",
-            height=30,
-            fg_color="#374151",
-            hover_color="#4B5563",
-            command=self.copy_phone_selection_to_clipboard,
-        ).pack(side="left", padx=4, pady=5)
+            act_row,
+            text="❓ Ask Me Every Time (Smart Choice Popup)",
+            height=40,
+            fg_color="#6366F1",
+            hover_color="#4F46E5",
+            font=ctk.CTkFont(weight="bold"),
+            command=lambda: self.start_smart_url_download(target="ask"),
+        ).grid(row=0, column=2, sticky="ew", padx=(6, 0))
 
-        ctk.CTkButton(
-            action_bar,
-            text="Paste to Phone (Ctrl+V)",
-            height=30,
-            fg_color="#D97706",
-            hover_color="#B45309",
-            command=self.paste_into_phone,
-        ).pack(side="left", padx=4, pady=5)
+        # BOTTOM LEFT: AUTO INTERCEPT PHONE DOWNLOADS -> MOVE TO PC!
+        ph_intercept = ctk.CTkFrame(parent, corner_radius=14, fg_color=("#FFFFFF", "#111827"))
+        ph_intercept.grid(row=1, column=0, sticky="nsew", padx=(0, 6))
 
-        ctk.CTkButton(
-            action_bar,
-            text="Extract ZIP",
-            height=30,
-            width=90,
-            fg_color="#4B5563",
-            command=self.extract_selected_archive_on_phone,
-        ).pack(side="left", padx=3, pady=5)
+        ctk.CTkLabel(
+            ph_intercept,
+            text="📲 Phone ➔ PC Direct Download Interceptor",
+            font=ctk.CTkFont(size=14, weight="bold"),
+        ).pack(anchor="w", padx=14, pady=(12, 4))
 
-        ctk.CTkButton(
-            action_bar,
-            text="New Folder",
-            height=30,
-            width=90,
-            fg_color="#4B5563",
-            command=self.create_remote_folder,
-        ).pack(side="left", padx=3, pady=5)
+        ctk.CTkLabel(
+            ph_intercept,
+            text="Whenever you download ANY file on your mobile browser/apps, AD Studio detects it automatically, moves it straight into your PC Downloads folder, and cleans it from your mobile storage!",
+            font=ctk.CTkFont(size=11),
+            text_color="gray55",
+            wraplength=440,
+            justify="left",
+        ).pack(anchor="w", padx=14, pady=(0, 8))
 
-        ctk.CTkButton(
-            action_bar,
-            text="Delete",
-            height=30,
-            width=70,
-            fg_color="#DC2626",
-            hover_color="#B91C1C",
-            command=self.delete_selected_phone_item,
-        ).pack(side="right", padx=(3, 8), pady=5)
+        self.sw_intercept_phone_dl = ctk.CTkSwitch(
+            ph_intercept,
+            text="Auto-Redirect Phone Downloads Straight to PC (Remove from Phone)",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            progress_color="#10B981",
+        )
+        if self.cfg.get("smart_intercept_phone_dl", True):
+            self.sw_intercept_phone_dl.select()
+        self.sw_intercept_phone_dl.pack(anchor="w", padx=14, pady=6)
 
+        dir_row = ctk.CTkFrame(ph_intercept, fg_color="transparent")
+        dir_row.pack(fill="x", padx=14, pady=6)
+        self.pc_dl_dir_lbl = ctk.CTkLabel(
+            dir_row,
+            text=f"PC Target: {self.pc_download_dir}",
+            font=ctk.CTkFont(size=11),
+            text_color="#38BDF8",
+            anchor="w",
+        )
+        self.pc_dl_dir_lbl.pack(side="left", fill="x", expand=True)
         ctk.CTkButton(
-            action_bar,
-            text="Open on PC",
-            height=30,
+            dir_row, text="Change Folder", width=110, height=28, fg_color="#334155", command=self.choose_pc_dl_dir
+        ).pack(side="right", padx=4)
+        ctk.CTkButton(
+            dir_row,
+            text="Open Folder",
             width=95,
-            fg_color="#7C3AED",
-            hover_color="#6D28D9",
-            command=self.open_selected_phone_file_on_pc,
-        ).pack(side="right", padx=3, pady=5)
+            height=28,
+            fg_color="#059669",
+            command=lambda: os.startfile(self.pc_download_dir) if hasattr(os, "startfile") else None,
+        ).pack(side="right")
 
-        # 3-Column Layout: [PC Explorer] | [Phone ZArchiver Explorer] | [Live Preview]
-        body = ctk.CTkFrame(self.tab_files, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=6, pady=4)
-        body.columnconfigure(0, weight=3)
-        body.columnconfigure(1, weight=5)
-        body.columnconfigure(2, weight=2)
+        # BOTTOM RIGHT: PC DOWNLOAD WATCHER -> PROMPT TO SEND TO PHONE + LOG
+        pc_watch = ctk.CTkFrame(parent, corner_radius=14, fg_color=("#FFFFFF", "#111827"))
+        pc_watch.grid(row=1, column=1, sticky="nsew", padx=(6, 0))
+
+        ctk.CTkLabel(
+            pc_watch,
+            text="💻 PC ➔ Phone Smart Download Prompt",
+            font=ctk.CTkFont(size=14, weight="bold"),
+        ).pack(anchor="w", padx=14, pady=(12, 4))
+
+        ctk.CTkLabel(
+            pc_watch,
+            text="When a new file finishes downloading in your PC 'Downloads' folder (from Chrome/Edge), AD Studio pops up asking: 'Send this file to your Android Phone too?'",
+            font=ctk.CTkFont(size=11),
+            text_color="gray55",
+            wraplength=440,
+            justify="left",
+        ).pack(anchor="w", padx=14, pady=(0, 8))
+
+        self.sw_watch_pc_dl = ctk.CTkSwitch(
+            pc_watch,
+            text="Ask 'Send to Mobile?' When PC Downloads a New File",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            progress_color="#3B82F6",
+        )
+        if self.cfg.get("watch_pc_downloads_prompt", True):
+            self.sw_watch_pc_dl.select()
+        self.sw_watch_pc_dl.pack(anchor="w", padx=14, pady=6)
+
+        self.dl_log_box = ctk.CTkTextbox(
+            pc_watch, height=150, corner_radius=10, font=ctk.CTkFont(family="Consolas", size=11)
+        )
+        self.dl_log_box.pack(fill="both", expand=True, padx=14, pady=(6, 12))
+        self.dl_log_box.insert(
+            "end",
+            "[AD Router Active] Monitoring Phone /sdcard/Download & PC Downloads folder...\n",
+        )
+
+    def log_dl(self, msg):
+        if not self.alive:
+            return
+        stamp = datetime.datetime.now().strftime("%H:%M:%S")
+        self.after(
+            0,
+            lambda: (
+                self.dl_log_box.insert("end", f"[{stamp}] {msg}\n"),
+                self.dl_log_box.see("end"),
+            ),
+        )
+
+    def choose_pc_dl_dir(self):
+        d = filedialog.askdirectory(title="Select PC Folder for Redirected Mobile Downloads")
+        if d:
+            self.pc_download_dir = d
+            self.pc_dl_dir_lbl.configure(text=f"PC Target: {d}")
+            self.save_config()
+
+    def grab_phone_link_for_download(self):
+        if not self.get_selected_serial():
+            messagebox.showwarning("No Phone", "Connect your phone first.")
+            return
+
+        def worker():
+            _, out = self.run_cmd(self.adb_base() + ["shell", "cmd", "clipboard", "get-primary-clip"], timeout=5)
+            m = re.search(r"(https?://\S+)", out)
+            if m:
+                url = m.group(1).strip()
+                self.after(
+                    0,
+                    lambda: (
+                        self.dl_url_entry.delete(0, "end"),
+                        self.dl_url_entry.insert(0, url),
+                        self.set_status("Grabbed download link from Phone clipboard!"),
+                    ),
+                )
+            else:
+                self.set_status("No http/https link found in Phone clipboard — paste URL manually.")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def start_smart_url_download(self, target="ask"):
+        url = self.dl_url_entry.get().strip()
+        if not url or not url.startswith(("http://", "https://")):
+            messagebox.showinfo("Enter URL", "Paste a valid http:// or https:// download link first.")
+            return
+
+        if target == "ask":
+            ans = messagebox.askyesnocancel(
+                "AD Smart Download Destination",
+                "Where do you want to download this file?\n\n"
+                "• Click YES  ➔ Save DIRECTLY on PC (Zero mobile storage used!)\n"
+                "• Click NO   ➔ Save DIRECTLY on Mobile (/sdcard/Download/)\n"
+                "• Click CANCEL ➔ Abort",
+            )
+            if ans is None:
+                return
+            target = "pc" if ans else "phone"
+
+        parsed_path = urllib.parse.unquote(urllib.parse.urlparse(url).path)
+        filename = os.path.basename(parsed_path) or f"AD_Download_{int(time.time())}.bin"
+        filename = re.sub(r'[<>:"/\\|?*]', "_", filename)
+
+        def worker():
+            os.makedirs(self.pc_download_dir, exist_ok=True)
+            local_file = os.path.join(self.pc_download_dir, filename)
+            self.log_dl(f"Downloading {filename} from URL...")
+            self.set_status(f"Downloading {filename}...")
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 ADWirelessStudio/3.0"})
+                with urllib.request.urlopen(req, timeout=60) as resp, open(local_file, "wb") as out_f:
+                    shutil.copyfileobj(resp, out_f)
+            except Exception as e:
+                self.log_dl(f"Download error: {e}")
+                self.set_status(f"Download failed: {e}")
+                return
+
+            if target == "pc":
+                self.log_dl(f"Saved directly to PC: {local_file}")
+                self.set_status(f"Downloaded directly to PC: {filename}")
+                if hasattr(os, "startfile"):
+                    os.startfile(self.pc_download_dir)
+            else:
+                if not self.get_selected_serial():
+                    self.log_dl("Phone not connected — kept file safely on PC instead.")
+                    return
+                self.log_dl(f"Pushing {filename} directly to Phone /sdcard/Download/...")
+                # Temporarily mark known so interceptor doesn't bounce it back
+                self.known_phone_downloads.add(filename)
+                ok, _ = self.run_cmd(
+                    self.adb_base() + ["push", local_file, f"/sdcard/Download/{filename}"], timeout=600
+                )
+                if ok:
+                    try:
+                        os.remove(local_file)
+                    except Exception:
+                        pass
+                    self.log_dl(f"Delivered directly to Phone /sdcard/Download/{filename}!")
+                    self.set_status(f"Saved {filename} to Mobile /sdcard/Download!")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def smart_download_watcher_tick(self):
+        """Background daemon that routes Phone Downloads -> PC and prompts PC Downloads -> Phone."""
+        if not self.alive:
+            return
+
+        def worker():
+            serial = self.get_selected_serial()
+            # 1. Watch PC Downloads folder for newly completed downloads -> offer to push to Phone
+            if serial and self.sw_watch_pc_dl.get() and os.path.isdir(self.pc_main_downloads_folder):
+                try:
+                    cur_pc = set(os.listdir(self.pc_main_downloads_folder))
+                    new_pc = cur_pc - self.known_pc_downloads
+                    temp_exts = (".crdownload", ".part", ".tmp", ".opdownload", ".download")
+                    ready_new = [
+                        f for f in new_pc
+                        if not f.lower().endswith(temp_exts)
+                        and os.path.isfile(os.path.join(self.pc_main_downloads_folder, f))
+                    ]
+                    # Update known set for completed files
+                    for f in ready_new:
+                        self.known_pc_downloads.add(f)
+                        full_p = os.path.join(self.pc_main_downloads_folder, f)
+                        self.after(0, lambda fp=full_p, fn=f: self.prompt_send_new_pc_download_to_phone(fp, fn))
+                except Exception:
+                    pass
+
+            # 2. Watch Phone /sdcard/Download/ -> auto-pull completed downloads to PC & delete from Phone!
+            if serial and self.sw_intercept_phone_dl.get():
+                ok, out = self.run_cmd(
+                    [self.adb_path, "-s", serial, "shell", "ls -la /sdcard/Download/"], timeout=8
+                )
+                if ok:
+                    entries = parse_android_ls(out)
+                    temp_exts = (".crdownload", ".part", ".tmp", ".download")
+                    files_now = {
+                        e["name"]: e["size"]
+                        for e in entries
+                        if not e["is_dir"] and not e["name"].lower().endswith(temp_exts) and e["size"] > 0
+                    }
+                    if not self.phone_dl_initialized:
+                        self.known_phone_downloads = set(files_now.keys())
+                        self.phone_dl_initialized = True
+                    else:
+                        new_ph = [nm for nm in files_now if nm not in self.known_phone_downloads]
+                        for nm in new_ph:
+                            # Wait 1.5s and re-verify size isn't still growing (active download)
+                            sz1 = files_now[nm]
+                            time.sleep(1.5)
+                            _, out_chk = self.run_cmd(
+                                [self.adb_path, "-s", serial, "shell", f"ls -la {shlex.quote('/sdcard/Download/' + nm)}"],
+                                timeout=6,
+                            )
+                            chk_parsed = parse_android_ls(out_chk)
+                            if chk_parsed and chk_parsed[0]["size"] != sz1:
+                                continue  # Still downloading, catch on next tick!
+                            self.known_phone_downloads.add(nm)
+                            os.makedirs(self.pc_download_dir, exist_ok=True)
+                            dst_pc = os.path.join(self.pc_download_dir, nm)
+                            self.log_dl(f"Intercepted Phone download '{nm}' ➔ Moving directly to PC...")
+                            ok_pull, _ = self.run_cmd(
+                                [self.adb_path, "-s", serial, "pull", f"/sdcard/Download/{nm}", dst_pc],
+                                timeout=600,
+                            )
+                            if ok_pull and os.path.isfile(dst_pc):
+                                self.run_cmd(
+                                    [self.adb_path, "-s", serial, "shell", f"rm -f {shlex.quote('/sdcard/Download/' + nm)}"],
+                                    timeout=6,
+                                )
+                                self.run_cmd(
+                                    [
+                                        self.adb_path, "-s", serial, "shell",
+                                        f"cmd notification post -t 'AD Download Router' 'ad_dl' {shlex.quote(nm + ' moved directly to PC!')}"
+                                    ],
+                                    timeout=5,
+                                )
+                                self.log_dl(f"Moved '{nm}' to PC ({self.pc_download_dir}) & freed Phone storage!")
+                                self.set_status(f"Phone download '{nm}' saved directly on PC!")
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.after(6000, self.smart_download_watcher_tick)
+
+    def prompt_send_new_pc_download_to_phone(self, filepath, filename):
+        if not os.path.isfile(filepath) or not self.get_selected_serial():
+            return
+        ans = messagebox.askyesno(
+            "AD Download Router — New PC Download",
+            f"You just downloaded on PC:\n\n📄 {filename}\n\nDo you want to send a copy directly to your Mobile (/sdcard/Download/)?",
+        )
+        if ans:
+            def _push():
+                self.known_phone_downloads.add(filename)
+                self.log_dl(f"Sending PC download '{filename}' to Mobile...")
+                ok, _ = self.run_cmd(
+                    self.adb_base() + ["push", filepath, f"/sdcard/Download/{filename}"], timeout=600
+                )
+                if ok:
+                    self.log_dl(f"Delivered '{filename}' to Mobile /sdcard/Download/!")
+                    self.set_status(f"Sent '{filename}' to Mobile!")
+            threading.Thread(target=_push, daemon=True).start()
+
+    # =========================================================================
+    # PAGE 3: ZARCHIVER DUAL-PANE FILE MANAGER (PC ⇄ PHONE + PREVIEW)
+    # =========================================================================
+    def setup_files_page(self, parent):
+        parent.rowconfigure(1, weight=1)
+        parent.columnconfigure(0, weight=1)
+
+        banner = ctk.CTkFrame(parent, corner_radius=12, fg_color=("#047857", "#064E3B"))
+        banner.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+
+        ctk.CTkLabel(
+            banner,
+            text="🗂️ ZArchiver Dual Explorer (Ctrl+C / Ctrl+V Between PC & Phone)",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color="#ECFDF5",
+        ).pack(side="left", padx=14, pady=8)
+
+        ctk.CTkButton(
+            banner,
+            text="📥 Paste PC Clipboard to Phone (Ctrl+V)",
+            height=28,
+            fg_color="#10B981",
+            hover_color="#059669",
+            text_color="#022C22",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self.paste_pc_clipboard_to_phone,
+        ).pack(side="right", padx=(4, 12), pady=6)
+
+        ctk.CTkButton(
+            banner,
+            text="📋 Copy Phone File to PC Clipboard (Ctrl+C)",
+            height=28,
+            fg_color="#F59E0B",
+            hover_color="#D97706",
+            text_color="#111827",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self.copy_selected_phone_to_pc_clipboard,
+        ).pack(side="right", padx=4, pady=6)
+
+        body = ctk.CTkFrame(parent, fg_color="transparent")
+        body.grid(row=1, column=0, sticky="nsew")
+        body.columnconfigure(0, weight=4)
+        body.columnconfigure(1, weight=6)
+        body.columnconfigure(2, weight=3)
         body.rowconfigure(0, weight=1)
 
-        # --- LEFT PANE: PC FOLDER EXPLORER ---
-        pc_card = ctk.CTkFrame(body, corner_radius=10)
+        # PANE 1: PC EXPLORER
+        pc_card = ctk.CTkFrame(body, corner_radius=12, fg_color=("#FFFFFF", "#111827"))
         pc_card.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
 
-        pc_hdr = ctk.CTkFrame(pc_card, fg_color="transparent")
-        pc_hdr.pack(fill="x", padx=8, pady=(6, 2))
-        ctk.CTkLabel(
-            pc_hdr, text="PC Computer Files", font=ctk.CTkFont(size=13, weight="bold")
-        ).pack(side="left")
-        for lbl, sub in [("Desktop", "Desktop"), ("Downloads", "Downloads"), ("Videos", "Videos")]:
-            p_dir = os.path.join(os.path.expanduser("~"), sub)
+        pc_top = ctk.CTkFrame(pc_card, fg_color="transparent")
+        pc_top.pack(fill="x", padx=8, pady=(8, 4))
+        ctk.CTkLabel(pc_top, text="💻 Computer", font=ctk.CTkFont(size=13, weight="bold")).pack(side="left")
+        ctk.CTkButton(
+            pc_top,
+            text="Send to Phone ➡",
+            width=120,
+            height=26,
+            fg_color="#10B981",
+            text_color="#022C22",
+            font=ctk.CTkFont(weight="bold"),
+            command=self.send_selected_pc_to_phone,
+        ).pack(side="right")
+
+        pc_places = ctk.CTkFrame(pc_card, fg_color="transparent")
+        pc_places.pack(fill="x", padx=6, pady=2)
+        home = os.path.expanduser("~")
+        for lbl, pth in [
+            ("Desktop", os.path.join(home, "Desktop")),
+            ("Downloads", os.path.join(home, "Downloads")),
+            ("Pictures", os.path.join(home, "Pictures")),
+        ]:
             ctk.CTkButton(
-                pc_hdr,
+                pc_places,
                 text=lbl,
-                width=62,
-                height=22,
-                fg_color="#374151",
-                command=lambda d=p_dir: self.load_pc_dir(d),
-            ).pack(side="right", padx=2)
+                height=24,
+                width=68,
+                fg_color="#334155",
+                command=lambda p=pth: self.jump_pc_dir(p),
+            ).pack(side="left", padx=2)
+
+        drives = [f"{d}:\\" for d in "CDEFGHIJ" if os.path.exists(f"{d}:\\")] or [home]
+        self.drive_var = ctk.StringVar(value=drives[0])
+        ctk.CTkOptionMenu(
+            pc_places, variable=self.drive_var, values=drives, width=68, height=24, command=self.jump_pc_dir
+        ).pack(side="right", padx=2)
 
         pc_nav = ctk.CTkFrame(pc_card, fg_color="transparent")
-        pc_nav.pack(fill="x", padx=8, pady=3)
+        pc_nav.pack(fill="x", padx=8, pady=4)
         self.pc_path_entry = ctk.CTkEntry(pc_nav, height=28)
         self.pc_path_entry.insert(0, self.current_pc_dir)
         self.pc_path_entry.pack(side="left", fill="x", expand=True, padx=(0, 4))
-        self.pc_path_entry.bind("<Return>", lambda _e: self.load_pc_dir(self.pc_path_entry.get()))
-        ctk.CTkButton(
-            pc_nav, text="Browse", width=62, height=28, command=self.browse_pc_dir
-        ).pack(side="right")
+        self.pc_path_entry.bind("<Return>", lambda _e: self.jump_pc_dir(self.pc_path_entry.get()))
+        ctk.CTkButton(pc_nav, text="⬆", width=32, height=28, command=self.go_up_pc_dir).pack(side="left", padx=2)
+        ctk.CTkButton(pc_nav, text="🔄", width=32, height=28, command=self.refresh_pc_files).pack(side="left")
 
-        pc_tree_wrap = tk.Frame(pc_card, bg="#141619")
+        pc_tree_wrap = tk.Frame(pc_card, bg="#0F172A")
         pc_tree_wrap.pack(fill="both", expand=True, padx=8, pady=(2, 8))
         self.pc_tree = ttk.Treeview(
-            pc_tree_wrap,
-            columns=("size",),
-            show="tree headings",
-            style="ZArchiver.Treeview",
-            selectmode="extended",
+            pc_tree_wrap, columns=("name", "size"), show="headings", style="ZArchiver.Treeview", selectmode="extended"
         )
-        self.pc_tree.heading("#0", text="PC File / Folder", anchor="w")
-        self.pc_tree.heading("size", text="Size", anchor="e")
-        self.pc_tree.column("#0", width=185, anchor="w")
-        self.pc_tree.column("size", width=70, anchor="e")
-
+        self.pc_tree.heading("name", text="PC File / Folder")
+        self.pc_tree.heading("size", text="Size")
+        self.pc_tree.column("name", width=180, anchor="w")
+        self.pc_tree.column("size", width=65, anchor="e")
         pc_scroll = ttk.Scrollbar(pc_tree_wrap, orient="vertical", command=self.pc_tree.yview)
         self.pc_tree.configure(yscrollcommand=pc_scroll.set)
         self.pc_tree.pack(side="left", fill="both", expand=True)
         pc_scroll.pack(side="right", fill="y")
+        self.pc_tree.bind("<Double-1>", self.on_pc_double_click)
+        self.pc_tree.bind("<<TreeviewSelect>>", self.on_pc_select)
 
-        self.pc_tree.bind("<Double-Button-1>", self.on_pc_double_click)
-        self.pc_tree.bind("<Control-c>", lambda _e: self.copy_pc_selection_to_clipboard())
-        self.pc_tree.bind("<Control-v>", lambda _e: self.paste_into_pc())
+        # PANE 2: PHONE ZARCHIVER EXPLORER
+        ph_card = ctk.CTkFrame(body, corner_radius=12, fg_color=("#FFFFFF", "#111827"))
+        ph_card.grid(row=0, column=1, sticky="nsew", padx=4)
 
-        # --- CENTER PANE: ZARCHIVER PHONE EXPLORER ---
-        phone_card = ctk.CTkFrame(body, corner_radius=10)
-        phone_card.grid(row=0, column=1, sticky="nsew", padx=4)
-
-        ph_nav = ctk.CTkFrame(phone_card, fg_color="transparent")
-        ph_nav.pack(fill="x", padx=8, pady=(6, 3))
+        ph_top = ctk.CTkFrame(ph_card, fg_color="transparent")
+        ph_top.pack(fill="x", padx=8, pady=(8, 4))
         ctk.CTkLabel(
-            ph_nav,
-            text="Android ZArchiver",
-            text_color="#F59E0B",
-            font=ctk.CTkFont(size=13, weight="bold"),
-        ).pack(side="left", padx=(2, 8))
+            ph_top, text="📱 Phone ZArchiver", font=ctk.CTkFont(size=13, weight="bold"), text_color="#10B981"
+        ).pack(side="left")
+        ctk.CTkButton(
+            ph_top,
+            text="⬅ Send to PC",
+            width=110,
+            height=26,
+            fg_color="#2563EB",
+            command=self.send_selected_phone_to_pc_pane,
+        ).pack(side="right", padx=2)
 
+        ph_places = ctk.CTkFrame(ph_card, fg_color="transparent")
+        ph_places.pack(fill="x", padx=6, pady=2)
+        for lbl, pth in [
+            ("Internal", "/sdcard/"),
+            ("Camera", "/sdcard/DCIM/Camera/"),
+            ("Download", "/sdcard/Download/"),
+            ("Pictures", "/sdcard/Pictures/"),
+            ("WhatsApp", "/sdcard/Android/media/com.whatsapp/WhatsApp/Media/"),
+        ]:
+            ctk.CTkButton(
+                ph_places,
+                text=lbl,
+                height=24,
+                width=74,
+                fg_color="#065F46",
+                hover_color="#047857",
+                command=lambda p=pth: self.jump_to_remote_path(p),
+            ).pack(side="left", padx=2)
+
+        ph_nav = ctk.CTkFrame(ph_card, fg_color="transparent")
+        ph_nav.pack(fill="x", padx=8, pady=4)
         self.path_entry = ctk.CTkEntry(ph_nav, height=28)
         self.path_entry.insert(0, self.current_remote_dir)
         self.path_entry.pack(side="left", fill="x", expand=True, padx=(0, 4))
         self.path_entry.bind("<Return>", lambda _e: self.list_remote_files())
+        ctk.CTkButton(ph_nav, text="⬆", width=32, height=28, command=self.go_up_folder).pack(side="left", padx=2)
+        ctk.CTkButton(ph_nav, text="🔄", width=32, height=28, command=self.list_remote_files).pack(side="left", padx=2)
+        ctk.CTkButton(ph_nav, text="+ Folder", width=66, height=28, command=self.create_remote_folder).pack(
+            side="left", padx=2
+        )
 
+        z_bar = ctk.CTkFrame(ph_card, fg_color="transparent")
+        z_bar.pack(fill="x", padx=8, pady=(0, 4))
+        self.search_var = ctk.StringVar()
+        self.search_var.trace_add("write", lambda *_: self.populate_phone_tree())
+        ctk.CTkEntry(
+            z_bar, textvariable=self.search_var, placeholder_text="🔍 Filter...", height=26, width=120
+        ).pack(side="left", padx=(0, 4))
         ctk.CTkButton(
-            ph_nav, text="Refresh", width=65, height=28, command=self.list_remote_files
-        ).pack(side="right", padx=2)
+            z_bar, text="📦 Extract ZIP", width=90, height=25, fg_color="#334155", command=self.extract_selected_zip
+        ).pack(side="left", padx=2)
         ctk.CTkButton(
-            ph_nav, text="Up", width=48, height=28, command=self.go_up_folder
+            z_bar, text="🗜️ Make ZIP", width=84, height=25, fg_color="#334155", command=self.compress_selected_to_zip
+        ).pack(side="left", padx=2)
+        ctk.CTkButton(
+            z_bar, text="🗑️ Delete", width=70, height=25, fg_color="#EF4444", command=self.delete_selected_remote
         ).pack(side="right", padx=2)
 
-        ph_tree_wrap = tk.Frame(phone_card, bg="#141619")
+        ph_tree_wrap = tk.Frame(ph_card, bg="#0F172A")
         ph_tree_wrap.pack(fill="both", expand=True, padx=8, pady=(2, 8))
-
         self.phone_tree = ttk.Treeview(
             ph_tree_wrap,
-            columns=("type", "size", "date"),
-            show="tree headings",
+            columns=("name", "size", "date"),
+            show="headings",
             style="ZArchiver.Treeview",
             selectmode="extended",
         )
-        self.phone_tree.heading("#0", text="Name", anchor="w")
-        self.phone_tree.heading("type", text="Category", anchor="w")
-        self.phone_tree.heading("size", text="Size", anchor="e")
-        self.phone_tree.heading("date", text="Modified", anchor="w")
-        self.phone_tree.column("#0", width=240, anchor="w")
-        self.phone_tree.column("type", width=95, anchor="w")
-        self.phone_tree.column("size", width=80, anchor="e")
+        self.phone_tree.heading("name", text="Phone File / Folder")
+        self.phone_tree.heading("size", text="Size")
+        self.phone_tree.heading("date", text="Modified")
+        self.phone_tree.column("name", width=215, anchor="w")
+        self.phone_tree.column("size", width=70, anchor="e")
         self.phone_tree.column("date", width=110, anchor="w")
-
         ph_scroll = ttk.Scrollbar(ph_tree_wrap, orient="vertical", command=self.phone_tree.yview)
         self.phone_tree.configure(yscrollcommand=ph_scroll.set)
         self.phone_tree.pack(side="left", fill="both", expand=True)
         ph_scroll.pack(side="right", fill="y")
 
-        self.phone_tree.bind("<Double-Button-1>", self.on_phone_double_click)
-        self.phone_tree.bind("<<TreeviewSelect>>", self.on_phone_select_preview)
-        self.phone_tree.bind("<Control-c>", lambda _e: self.copy_phone_selection_to_clipboard())
-        self.phone_tree.bind("<Control-v>", lambda _e: self.paste_into_phone())
+        self.phone_tree.bind("<Double-1>", self.on_phone_double_click)
+        self.phone_tree.bind("<<TreeviewSelect>>", self.on_phone_select)
+        self.phone_tree.bind("<Control-c>", lambda _e: self.copy_selected_phone_to_pc_clipboard())
+        self.phone_tree.bind("<Control-C>", lambda _e: self.copy_selected_phone_to_pc_clipboard())
+        self.phone_tree.bind("<Control-v>", lambda _e: self.paste_pc_clipboard_to_phone())
+        self.phone_tree.bind("<Control-V>", lambda _e: self.paste_pc_clipboard_to_phone())
+        self.phone_tree.bind("<Delete>", lambda _e: self.delete_selected_remote())
         self.phone_tree.bind("<Button-3>", self.show_phone_context_menu)
 
-        self.phone_menu = tk.Menu(self, tearoff=0, bg="#1F2937", fg="#F9FAFB")
-        self.phone_menu.add_command(label="Open / Preview on PC", command=self.open_selected_phone_file_on_pc)
-        self.phone_menu.add_command(label="Copy to PC / Clipboard (Ctrl+C)", command=self.copy_phone_selection_to_clipboard)
-        self.phone_menu.add_command(label="Paste PC File Here (Ctrl+V)", command=self.paste_into_phone)
-        self.phone_menu.add_separator()
-        self.phone_menu.add_command(label="Send to Left PC Folder", command=self.send_selected_phone_to_pc)
-        self.phone_menu.add_command(label="Extract Archive Here", command=self.extract_selected_archive_on_phone)
-        self.phone_menu.add_command(label="Rename", command=self.rename_selected_phone_item)
-        self.phone_menu.add_command(label="Delete", command=self.delete_selected_phone_item)
+        self.phone_ctx_menu = tk.Menu(self, tearoff=0, bg="#1E293B", fg="#F8FAFC", activebackground="#059669")
+        self.phone_ctx_menu.add_command(label="👁️ Open / Preview on PC", command=self.open_selected_phone_file_on_pc)
+        self.phone_ctx_menu.add_command(label="📋 Copy to PC Clipboard (Ctrl+C)", command=self.copy_selected_phone_to_pc_clipboard)
+        self.phone_ctx_menu.add_command(label="📥 Paste PC Clipboard Here (Ctrl+V)", command=self.paste_pc_clipboard_to_phone)
+        self.phone_ctx_menu.add_command(label="⬅ Send to Open PC Folder", command=self.send_selected_phone_to_pc_pane)
+        self.phone_ctx_menu.add_separator()
+        self.phone_ctx_menu.add_command(label="📦 Extract Archive (.zip)", command=self.extract_selected_zip)
+        self.phone_ctx_menu.add_command(label="🗜️ Compress to .zip", command=self.compress_selected_to_zip)
+        self.phone_ctx_menu.add_command(label="🤖 Install APK on Phone", command=self.install_remote_apk)
+        self.phone_ctx_menu.add_separator()
+        self.phone_ctx_menu.add_command(label="✏️ Rename", command=self.rename_selected_remote)
+        self.phone_ctx_menu.add_command(label="🗑️ Delete", command=self.delete_selected_remote)
 
-        # --- RIGHT PANE: LIVE IMAGE & MEDIA PREVIEW ---
-        prev_card = ctk.CTkFrame(body, corner_radius=10, width=230)
+        # PANE 3: LIVE PREVIEW
+        prev_card = ctk.CTkFrame(body, corner_radius=12, fg_color=("#FFFFFF", "#111827"))
         prev_card.grid(row=0, column=2, sticky="nsew", padx=(4, 0))
-
-        ctk.CTkLabel(
-            prev_card, text="Live Preview", font=ctk.CTkFont(size=14, weight="bold")
-        ).pack(pady=(10, 4))
-
-        self.preview_img_label = ctk.CTkLabel(
+        ctk.CTkLabel(prev_card, text="🖼️ Live Preview", font=ctk.CTkFont(size=13, weight="bold")).pack(pady=(10, 4))
+        self.preview_box = ctk.CTkLabel(
             prev_card,
-            text="Select any image\n(.jpg / .png / .webp)\nto see live preview",
-            width=200,
-            height=220,
-            fg_color="#18181B",
+            text="Select any Photo/File\nto preview instantly",
+            width=195,
+            height=210,
             corner_radius=8,
+            fg_color=("#E2E8F0", "#0F172A"),
+            text_color="gray55",
         )
-        self.preview_img_label.pack(padx=10, pady=6)
-
-        self.preview_info_label = ctk.CTkLabel(
-            prev_card,
-            text="No file selected",
-            font=ctk.CTkFont(size=11),
-            wraplength=195,
-            justify="center",
+        self.preview_box.pack(padx=10, pady=6, fill="both", expand=True)
+        self.preview_meta_lbl = ctk.CTkLabel(
+            prev_card, text="No file selected", font=ctk.CTkFont(size=11), wraplength=185, justify="center"
         )
-        self.preview_info_label.pack(padx=10, pady=6)
-
+        self.preview_meta_lbl.pack(padx=8, pady=4)
         ctk.CTkButton(
-            prev_card,
-            text="Open Full File on PC",
-            height=32,
-            fg_color="#7C3AED",
-            hover_color="#6D28D9",
-            command=self.open_selected_phone_file_on_pc,
-        ).pack(fill="x", padx=12, pady=4)
-
+            prev_card, text="Open / Play on PC", height=30, fg_color="#059669", command=self.open_previewed_or_selected
+        ).pack(fill="x", padx=10, pady=(4, 4))
         ctk.CTkButton(
-            prev_card,
-            text="Save Copy to PC Folder",
-            height=32,
-            fg_color="#2563EB",
-            hover_color="#1D4ED8",
-            command=self.send_selected_phone_to_pc,
-        ).pack(fill="x", padx=12, pady=4)
+            prev_card, text="Save to PC Desktop", height=30, fg_color="#2563EB", command=self.save_selected_phone_to_desktop
+        ).pack(fill="x", padx=10, pady=(2, 10))
 
-        self.load_pc_dir(self.current_pc_dir)
+    # =========================================================================
+    # PAGE 4: TRUE SCREEN-OFF ENGINE, VIRTUAL BUTTONS & SCROLL PAD
+    # =========================================================================
+    def setup_controls_page(self, parent):
+        parent.columnconfigure((0, 1), weight=1)
+        parent.rowconfigure(0, weight=1)
 
-    # ---------------- TAB 3: VIRTUAL BUTTONS, SCROLL, LOCK & SCREEN-OFF CONTROL ----------------
-    def setup_controls_tab(self):
-        outer = ctk.CTkScrollableFrame(self.tab_controls)
-        outer.pack(fill="both", expand=True, padx=8, pady=6)
-        outer.columnconfigure((0, 1), weight=1)
-
-        # Card 1: Control Even When Phone is OFF / Locked
-        power_card = ctk.CTkFrame(outer, corner_radius=10)
-        power_card.grid(row=0, column=0, sticky="nsew", padx=6, pady=6)
+        # LEFT CARD: FIXED SCREEN-OFF ENGINE (PHONE BLACK, CPU & APPS 100% AWAKE!)
+        left_card = ctk.CTkFrame(parent, corner_radius=14, fg_color=("#FFFFFF", "#111827"))
+        left_card.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
 
         ctk.CTkLabel(
-            power_card,
-            text="Screen-Off & Remote Wake / Lock Control",
-            font=ctk.CTkFont(size=15, weight="bold"),
-        ).pack(anchor="w", padx=12, pady=(10, 4))
-        ctk.CTkLabel(
-            power_card,
-            text="Control your phone completely even when its physical screen is black/off:",
-            font=ctk.CTkFont(size=11),
-            text_color="gray70",
-        ).pack(anchor="w", padx=12, pady=(0, 6))
+            left_card,
+            text="🕶 True Stealth Screen-Off Engine (Fixed Backend)",
+            font=ctk.CTkFont(size=14, weight="bold"),
+            text_color="#10B981",
+        ).pack(anchor="w", padx=14, pady=(12, 2))
 
-        p_grid = ctk.CTkFrame(power_card, fg_color="transparent")
-        p_grid.pack(fill="x", padx=10, pady=4)
-        p_grid.columnconfigure((0, 1), weight=1)
+        ctk.CTkLabel(
+            left_card,
+            text="Why normal Screen-Off froze before: Pressing Power puts Android CPU to sleep! Our new Dual-Layer Engine keeps Android CPU 100% AWAKE (Stay-On + Scrcpy Display-Off + Ultra-Dim 0 Fallback) so touch, reels, downloads & backend work smoothly while the phone looks completely OFF!",
+            font=ctk.CTkFont(size=11),
+            text_color="gray55",
+            wraplength=450,
+            justify="left",
+        ).pack(anchor="w", padx=14, pady=(0, 8))
+
+        st_grid = ctk.CTkFrame(left_card, fg_color="transparent")
+        st_grid.pack(fill="x", padx=10, pady=4)
+        st_grid.columnconfigure((0, 1, 2), weight=1)
 
         ctk.CTkButton(
-            p_grid,
-            text="Mirror with Phone Screen OFF",
-            height=38,
-            fg_color="#7C3AED",
-            hover_color="#6D28D9",
-            command=lambda: self.launch_scrcpy(force_screen_off=True),
+            st_grid,
+            text="🕶 Mirror (Screen OFF)",
+            height=40,
+            fg_color="#6366F1",
+            hover_color="#4F46E5",
+            font=ctk.CTkFont(weight="bold"),
+            command=lambda: (self.sw_header_screen_off.select(), self.launch_scrcpy()),
         ).grid(row=0, column=0, sticky="ew", padx=4, pady=4)
 
         ctk.CTkButton(
-            p_grid,
-            text="Wake & Auto-Unlock Phone",
-            height=38,
-            fg_color="#16A34A",
-            hover_color="#15803D",
-            command=self.wake_and_unlock_phone,
+            st_grid,
+            text="🌑 Instant Blackout",
+            height=40,
+            fg_color="#0F172A",
+            hover_color="#1E293B",
+            border_width=1,
+            border_color="#6366F1",
+            command=self.apply_stealth_blackout_now,
         ).grid(row=0, column=1, sticky="ew", padx=4, pady=4)
 
         ctk.CTkButton(
-            p_grid,
-            text="Lock Phone Now",
-            height=36,
-            fg_color="#DC2626",
-            hover_color="#B91C1C",
-            command=lambda: self.send_keyevent("223"),
+            st_grid,
+            text="🔆 Restore Brightness",
+            height=40,
+            fg_color="#10B981",
+            text_color="#022C22",
+            font=ctk.CTkFont(weight="bold"),
+            command=self.restore_phone_display_normal,
+        ).grid(row=0, column=2, sticky="ew", padx=4, pady=4)
+
+        pin_row = ctk.CTkFrame(left_card, fg_color="transparent")
+        pin_row.pack(fill="x", padx=14, pady=6)
+        ctk.CTkLabel(pin_row, text="Phone Lock PIN:").pack(side="left", padx=(0, 6))
+        self.pin_entry = ctk.CTkEntry(
+            pin_row, placeholder_text="Saved PIN to wake & unlock sleeping phone", show="*", width=150
+        )
+        if self.cfg.get("lockscreen_pin"):
+            self.pin_entry.insert(0, self.cfg["lockscreen_pin"])
+        self.pin_entry.pack(side="left", fill="x", expand=True, padx=4)
+
+        self.sw_auto_unlock = ctk.CTkSwitch(pin_row, text="Auto-Unlock")
+        if self.cfg.get("auto_unlock_on_start", True):
+            self.sw_auto_unlock.select()
+        self.sw_auto_unlock.pack(side="right", padx=4)
+
+        hw_grid = ctk.CTkFrame(left_card, fg_color="transparent")
+        hw_grid.pack(fill="x", padx=10, pady=6)
+        hw_grid.columnconfigure((0, 1, 2), weight=1)
+        for idx, (label, keycode) in enumerate(
+            [
+                ("☀ Wake + Unlock", "WAKE_UNLOCK"),
+                ("Home", "3"),
+                ("Back", "4"),
+                ("Recent Apps", "187"),
+                ("Volume +", "24"),
+                ("Volume -", "25"),
+                ("Mute", "164"),
+                ("Notifications", "83"),
+                ("🔒 Sleep / Lock", "223"),
+            ]
+        ):
+            r, c = divmod(idx, 3)
+            cmd_fn = (
+                self.wake_and_unlock_phone
+                if keycode == "WAKE_UNLOCK"
+                else (lambda k=keycode: self.send_keyevent(k))
+            )
+            ctk.CTkButton(hw_grid, text=label, height=35, fg_color="#1E293B", hover_color="#334155", command=cmd_fn).grid(
+                row=r, column=c, sticky="ew", padx=4, pady=4
+            )
+
+        extra_row = ctk.CTkFrame(left_card, fg_color="transparent")
+        extra_row.pack(fill="x", padx=10, pady=(6, 12))
+        extra_row.columnconfigure((0, 1, 2), weight=1)
+        ctk.CTkButton(
+            extra_row, text="📸 Screenshot", height=36, fg_color="#059669", command=self.capture_screenshot_to_pc
+        ).grid(row=0, column=0, sticky="ew", padx=4)
+        ctk.CTkButton(
+            extra_row, text="🤖 Install APK", height=36, fg_color="#2563EB", command=self.install_apk_to_phone
+        ).grid(row=0, column=1, sticky="ew", padx=4)
+        ctk.CTkButton(
+            extra_row, text="📱 Floating Remote", height=36, fg_color="#7C3AED", command=self.open_floating_remote
+        ).grid(row=0, column=2, sticky="ew", padx=4)
+
+        # RIGHT CARD: REELS SCROLL PAD & CLIPBOARD SYNC
+        right_card = ctk.CTkFrame(parent, corner_radius=14, fg_color=("#FFFFFF", "#111827"))
+        right_card.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+
+        ctk.CTkLabel(
+            right_card, text="📲 Reels, TikTok & Reading Scroll Pad", font=ctk.CTkFont(size=14, weight="bold")
+        ).pack(anchor="w", padx=14, pady=(12, 4))
+
+        scroll_pad = ctk.CTkFrame(right_card, fg_color="transparent")
+        scroll_pad.pack(fill="x", padx=12, pady=4)
+        scroll_pad.columnconfigure((0, 1, 2), weight=1)
+
+        ctk.CTkButton(
+            scroll_pad,
+            text="⬆ Scroll Up (Previous Reel / Page Up)",
+            height=42,
+            fg_color="#059669",
+            font=ctk.CTkFont(weight="bold"),
+            command=lambda: self.swipe_screen("up_page"),
+        ).grid(row=0, column=0, columnspan=3, sticky="ew", padx=4, pady=4)
+
+        ctk.CTkButton(scroll_pad, text="⬅ Swipe Left", height=38, command=lambda: self.swipe_screen("left")).grid(
+            row=1, column=0, sticky="ew", padx=4, pady=4
+        )
+        ctk.CTkButton(scroll_pad, text="⏯ Tap Center", height=38, fg_color="#334155", command=self.tap_center_screen).grid(
+            row=1, column=1, sticky="ew", padx=4, pady=4
+        )
+        ctk.CTkButton(scroll_pad, text="Swipe Right ➡", height=38, command=lambda: self.swipe_screen("right")).grid(
+            row=1, column=2, sticky="ew", padx=4, pady=4
+        )
+
+        ctk.CTkButton(
+            scroll_pad,
+            text="⬇ Scroll Down (Next Reel / Read Further)",
+            height=42,
+            fg_color="#059669",
+            font=ctk.CTkFont(weight="bold"),
+            command=lambda: self.swipe_screen("down_page"),
+        ).grid(row=2, column=0, columnspan=3, sticky="ew", padx=4, pady=4)
+
+        auto_row = ctk.CTkFrame(right_card, fg_color="transparent")
+        auto_row.pack(fill="x", padx=14, pady=6)
+        ctk.CTkLabel(auto_row, text="Hands-Free Auto-Scroll:").pack(side="left", padx=(0, 8))
+        self.autoscroll_var = ctk.StringVar(value="Off")
+        ctk.CTkOptionMenu(
+            auto_row,
+            variable=self.autoscroll_var,
+            values=["Off", "Every 4s", "Every 8s", "Every 15s"],
+            width=130,
+            command=self.toggle_auto_scroll,
+        ).pack(side="left")
+
+        ctk.CTkLabel(
+            right_card, text="💬 Send Text & Clipboard (PC ⇄ Phone)", font=ctk.CTkFont(size=14, weight="bold")
+        ).pack(anchor="w", padx=14, pady=(12, 4))
+
+        self.inject_entry = ctk.CTkEntry(right_card, placeholder_text="Type message, URL or text...")
+        self.inject_entry.pack(fill="x", padx=14, pady=4)
+        self.inject_entry.bind("<Return>", lambda _e: self.inject_text(press_enter=True))
+
+        clip_btns = ctk.CTkFrame(right_card, fg_color="transparent")
+        clip_btns.pack(fill="x", padx=10, pady=6)
+        clip_btns.columnconfigure((0, 1, 2), weight=1)
+        ctk.CTkButton(
+            clip_btns, text="Type on Phone", height=34, fg_color="#10B981", text_color="#022C22", command=lambda: self.inject_text(False)
+        ).grid(row=0, column=0, sticky="ew", padx=4)
+        ctk.CTkButton(
+            clip_btns, text="PC Clip ➔ Phone", height=34, fg_color="#2563EB", command=self.push_pc_text_clipboard_to_phone
+        ).grid(row=0, column=1, sticky="ew", padx=4)
+        ctk.CTkButton(
+            clip_btns, text="Phone Clip ➔ PC", height=34, fg_color="#D97706", command=self.pull_phone_clipboard_to_pc
+        ).grid(row=0, column=2, sticky="ew", padx=4)
+
+    # =========================================================================
+    # PAGE 5: FUN PRANK & TEMPORARY PLAYFUL GUARD LAB (100% REVERSIBLE & SAFE!)
+    # =========================================================================
+    def setup_pranks_page(self, parent):
+        parent.columnconfigure((0, 1), weight=1)
+        parent.rowconfigure(0, weight=1)
+
+        # LEFT CARD: DRAMATIC VIDEO / CYBER MATRIX PRANK & GLITCH FX
+        left_p = ctk.CTkFrame(parent, corner_radius=14, fg_color=("#FFFFFF", "#111827"))
+        left_p.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+
+        ctk.CTkLabel(
+            left_p,
+            text="🎭 Fun Prank Theater (100% Harmless & Instant Reset)",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color="#F43F5E",
+        ).pack(anchor="w", padx=14, pady=(12, 2))
+
+        ctk.CTkLabel(
+            left_p,
+            text="Play harmless visual pranks on your own connected phone or friends! Never alters real system security — click 'STOP ALL PRANKS' anytime to restore normal phone settings in 1 second.",
+            font=ctk.CTkFont(size=11),
+            text_color="gray55",
+            wraplength=445,
+            justify="left",
+        ).pack(anchor="w", padx=14, pady=(0, 10))
+
+        ctk.CTkButton(
+            left_p,
+            text="💀 Launch Cyber Matrix Override Drama Screen",
+            height=42,
+            fg_color="#E11D48",
+            hover_color="#BE123C",
+            font=ctk.CTkFont(weight="bold"),
+            command=self.launch_cyber_drama_prank,
+        ).pack(fill="x", padx=14, pady=5)
+
+        ctk.CTkButton(
+            left_p,
+            text="🎬 Push & Play Custom Prank Video (.mp4) on Phone",
+            height=40,
+            fg_color="#7C3AED",
+            hover_color="#6D28D9",
+            font=ctk.CTkFont(weight="bold"),
+            command=self.play_custom_prank_video_on_phone,
+        ).pack(fill="x", padx=14, pady=5)
+
+        fx_grid = ctk.CTkFrame(left_p, fg_color="transparent")
+        fx_grid.pack(fill="x", padx=10, pady=6)
+        fx_grid.columnconfigure((0, 1), weight=1)
+
+        ctk.CTkButton(
+            fx_grid,
+            text="🐌 Slow-Motion Lag Prank (10x)",
+            height=38,
+            fg_color="#D97706",
+            hover_color="#B45309",
+            command=lambda: self.set_animation_scale_prank("10.0"),
+        ).grid(row=0, column=0, sticky="ew", padx=4, pady=4)
+
+        ctk.CTkButton(
+            fx_grid,
+            text="🙃 Upside-Down Screen Flip",
+            height=38,
+            fg_color="#2563EB",
+            hover_color="#1D4ED8",
+            command=self.upside_down_flip_prank,
+        ).grid(row=0, column=1, sticky="ew", padx=4, pady=4)
+
+        ctk.CTkButton(
+            fx_grid,
+            text="👻 Show Ghost Touch Dots",
+            height=38,
+            fg_color="#334155",
+            hover_color="#475569",
+            command=self.ghost_touch_prank,
         ).grid(row=1, column=0, sticky="ew", padx=4, pady=4)
 
         ctk.CTkButton(
-            p_grid,
-            text="Wake Screen Only",
-            height=36,
-            fg_color="#2563EB",
-            command=lambda: self.send_keyevent("224"),
+            fx_grid,
+            text="📳 Funny Notification Ping",
+            height=38,
+            fg_color="#059669",
+            hover_color="#047857",
+            command=self.send_funny_prank_alert,
         ).grid(row=1, column=1, sticky="ew", padx=4, pady=4)
 
-        pin_row = ctk.CTkFrame(power_card, fg_color="transparent")
-        pin_row.pack(fill="x", padx=12, pady=(6, 12))
-        ctk.CTkLabel(pin_row, text="Saved Lock PIN/Pass:").pack(side="left", padx=(0, 6))
-        self.pin_entry = ctk.CTkEntry(
-            pin_row, placeholder_text="Optional PIN for 1-Click Auto-Unlock", show="*"
-        )
-        if self.cfg.get("saved_lock_pin"):
-            self.pin_entry.insert(0, self.cfg["saved_lock_pin"])
-        self.pin_entry.pack(side="left", fill="x", expand=True, padx=4)
-        ctk.CTkButton(
-            pin_row, text="Save PIN", width=80, command=self.save_config
-        ).pack(side="right")
-
-        # Card 2: Scroll Up/Down, Reels & Touch Navigation Pad
-        scroll_card = ctk.CTkFrame(outer, corner_radius=10)
-        scroll_card.grid(row=0, column=1, sticky="nsew", padx=6, pady=6)
+        # RIGHT CARD: TEMPORARY PC-CONTROLLED PRANK FREEZE / GUARD MODE
+        right_p = ctk.CTkFrame(parent, corner_radius=14, fg_color=("#FFFFFF", "#111827"))
+        right_p.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
 
         ctk.CTkLabel(
-            scroll_card,
-            text="Scroll, Swipe & Reels Touch Pad",
+            right_p,
+            text="🔒 Temporary Prank Freeze / PC Unlock Guard",
             font=ctk.CTkFont(size=15, weight="bold"),
-        ).pack(anchor="w", padx=12, pady=(10, 6))
-
-        s_grid = ctk.CTkFrame(scroll_card, fg_color="transparent")
-        s_grid.pack(fill="x", padx=10, pady=4)
-        s_grid.columnconfigure((0, 1, 2), weight=1)
-
-        nav_actions = [
-            ("Scroll Up ▲", lambda: self.swipe_phone(540, 650, 540, 1450, 260)),
-            ("Scroll Down ▼", lambda: self.swipe_phone(540, 1450, 540, 650, 260)),
-            ("Next Reel / Short ⏬", lambda: self.swipe_phone(540, 1680, 540, 300, 140)),
-            ("Swipe Left ◀", lambda: self.swipe_phone(900, 1000, 180, 1000, 200)),
-            ("Swipe Right ▶", lambda: self.swipe_phone(180, 1000, 900, 1000, 200)),
-            ("Prev Reel / Short ⏫", lambda: self.swipe_phone(540, 300, 540, 1680, 140)),
-        ]
-        for idx, (label, fn) in enumerate(nav_actions):
-            r, c = divmod(idx, 3)
-            ctk.CTkButton(
-                s_grid, text=label, height=38, fg_color="#0284C7", command=fn
-            ).grid(row=r, column=c, sticky="ew", padx=4, pady=4)
-
-        ctk.CTkButton(
-            scroll_card,
-            text="Pop-Out Floating Side Remote (Always on Top)",
-            height=36,
-            fg_color="#7C3AED",
-            hover_color="#6D28D9",
-            command=self.open_floating_remote,
-        ).pack(fill="x", padx=14, pady=(6, 12))
-
-        # Card 3: Hardware Keys + APK + Screenshot
-        keys_card = ctk.CTkFrame(outer, corner_radius=10)
-        keys_card.grid(row=1, column=0, columnspan=2, sticky="ew", padx=6, pady=6)
-        for i in range(6):
-            keys_card.columnconfigure(i, weight=1)
-
-        hw_buttons = [
-            ("Home", "3"),
-            ("Back", "4"),
-            ("Recent Apps", "187"),
-            ("Notifications", "83"),
-            ("Quick Settings", "EXPAND_SETTINGS"),
-            ("Power Toggle", "26"),
-            ("Volume Up", "24"),
-            ("Volume Down", "25"),
-            ("Mute", "164"),
-            ("Play / Pause", "85"),
-            ("Screenshot -> PC", "SCREENSHOT"),
-            ("Install APK (.apk)", "INSTALL_APK"),
-        ]
-        for idx, (label, action) in enumerate(hw_buttons):
-            r, c = divmod(idx, 6)
-            color = "#16A34A" if action == "SCREENSHOT" else ("#2563EB" if action == "INSTALL_APK" else "#374151")
-            ctk.CTkButton(
-                keys_card,
-                text=label,
-                height=38,
-                fg_color=color,
-                command=lambda a=action: self.handle_hw_button(a),
-            ).grid(row=r, column=c, sticky="ew", padx=5, pady=6)
-
-        # Card 4: PC <-> Phone Text, Link & Clipboard Sender
-        send_card = ctk.CTkFrame(outer, corner_radius=10)
-        send_card.grid(row=2, column=0, columnspan=2, sticky="ew", padx=6, pady=6)
+            text_color="#F59E0B",
+        ).pack(anchor="w", padx=14, pady=(12, 2))
 
         ctk.CTkLabel(
-            send_card,
-            text="PC ⇄ Phone Instant Text, URL & Clipboard Bridge:",
+            right_p,
+            text="Keeps the phone temporarily stuck on the Prank Drama screen (or re-locks the screen if someone tries to open apps) until YOU enter your Prank Release PIN here on PC or click Release!",
+            font=ctk.CTkFont(size=11),
+            text_color="gray55",
+            wraplength=445,
+            justify="left",
+        ).pack(anchor="w", padx=14, pady=(0, 10))
+
+        p_row = ctk.CTkFrame(right_p, fg_color="transparent")
+        p_row.pack(fill="x", padx=14, pady=6)
+        ctk.CTkLabel(p_row, text="Prank Release Code:").pack(side="left", padx=(0, 8))
+        self.prank_pin_entry = ctk.CTkEntry(p_row, placeholder_text="e.g. 1234", width=120)
+        self.prank_pin_entry.insert(0, "1234")
+        self.prank_pin_entry.pack(side="left", fill="x", expand=True)
+
+        self.prank_mode_var = ctk.StringVar(value="Keep Stuck on Drama Screen")
+        ctk.CTkOptionMenu(
+            right_p,
+            variable=self.prank_mode_var,
+            values=["Keep Stuck on Drama Screen", "Keep Phone Screen Re-Locking"],
+        ).pack(fill="x", padx=14, pady=6)
+
+        self.btn_start_guard = ctk.CTkButton(
+            right_p,
+            text="🚨 Activate Temporary Prank Freeze Guard",
+            height=42,
+            fg_color="#F59E0B",
+            hover_color="#D97706",
+            text_color="#111827",
             font=ctk.CTkFont(weight="bold"),
-        ).pack(anchor="w", padx=12, pady=(10, 4))
-
-        s_row = ctk.CTkFrame(send_card, fg_color="transparent")
-        s_row.pack(fill="x", padx=12, pady=(2, 10))
-        self.inject_entry = ctk.CTkEntry(
-            s_row,
-            placeholder_text="Type text or paste https:// link to send/open directly on phone...",
+            command=self.start_prank_freeze_guard,
         )
-        self.inject_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.btn_start_guard.pack(fill="x", padx=14, pady=8)
 
         ctk.CTkButton(
-            s_row,
-            text="Send Text",
-            width=95,
-            command=lambda: self.inject_text(press_enter=False),
-        ).pack(side="left", padx=3)
-        ctk.CTkButton(
-            s_row,
-            text="Open Link on Phone",
-            width=140,
-            fg_color="#16A34A",
-            hover_color="#15803D",
-            command=self.open_url_on_phone,
-        ).pack(side="left", padx=3)
-        ctk.CTkButton(
-            s_row,
-            text="Read Phone Clipboard -> PC",
-            width=175,
-            fg_color="#2563EB",
-            command=self.pull_phone_clipboard_to_pc,
-        ).pack(side="left", padx=3)
+            right_p,
+            text="✅ STOP ALL PRANKS & RESTORE NORMAL PHONE",
+            height=46,
+            fg_color="#10B981",
+            hover_color="#059669",
+            text_color="#022C22",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            command=self.stop_all_pranks_and_restore,
+        ).pack(fill="x", padx=14, pady=(8, 12))
 
-    # ---------------- TAB 4: SCRCPY OPTIONS & PROFILES ----------------
-    def setup_options_tab(self):
-        frame = ctk.CTkScrollableFrame(self.tab_options)
-        frame.pack(fill="both", expand=True, padx=8, pady=8)
+        self.prank_status_lbl = ctk.CTkLabel(
+            right_p,
+            text="Status: Idle (Normal Phone Operation)",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="#10B981",
+        )
+        self.prank_status_lbl.pack(pady=6)
+
+    def push_cyber_html_to_phone(self):
+        local_html = os.path.join(self.preview_cache_dir, "ad_cyber_prank.html")
+        with open(local_html, "w", encoding="utf-8") as f:
+            f.write(CYBER_DRAMA_HTML)
+        remote_html = "/sdcard/Download/ad_cyber_prank.html"
+        self.known_phone_downloads.add("ad_cyber_prank.html")
+        self.run_cmd(self.adb_base() + ["push", local_html, remote_html], timeout=10)
+        return remote_html
+
+    def launch_cyber_drama_prank(self):
+        if not self.get_selected_serial():
+            messagebox.showwarning("No Phone", "Connect your phone first.")
+            return
+
+        def worker():
+            self.set_status("Launching Cyber Matrix Override prank screen on phone...")
+            self.push_cyber_html_to_phone()
+            # Open in browser or HTML viewer
+            self.run_cmd(
+                self.adb_base()
+                + [
+                    "shell",
+                    "am",
+                    "start",
+                    "-a",
+                    "android.intent.action.VIEW",
+                    "-d",
+                    "https://pranx.com/hacker/",
+                ],
+                timeout=6,
+            )
+            self.prank_status_lbl.configure(text="Status: Cyber Matrix Drama Active!", text_color="#F43F5E")
+            self.set_status("Cyber Drama launched on phone! Click 'STOP ALL PRANKS' anytime to exit.")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def play_custom_prank_video_on_phone(self):
+        if not self.get_selected_serial():
+            messagebox.showwarning("No Phone", "Connect your phone first.")
+            return
+        vid_path = filedialog.askopenfilename(
+            title="Select Dramatic / Funny Prank Video (.mp4) to Play on Phone",
+            filetypes=[("Video Files", "*.mp4 *.mkv *.webm *.3gp"), ("All Files", "*.*")],
+        )
+        if not vid_path:
+            return
+
+        def worker():
+            fname = re.sub(r"[^a-zA-Z0-9._-]", "_", os.path.basename(vid_path))
+            remote_vid = f"/sdcard/Download/{fname}"
+            self.known_phone_downloads.add(fname)
+            self.set_status(f"Uploading prank video {fname} to phone...")
+            ok, _ = self.run_cmd(self.adb_base() + ["push", vid_path, remote_vid], timeout=300)
+            if ok:
+                # Wake screen & launch video player
+                self.run_cmd(self.adb_base() + ["shell", "input", "keyevent", "224"], timeout=4)
+                self.run_cmd(
+                    self.adb_base()
+                    + [
+                        "shell",
+                        "am",
+                        "start",
+                        "-a",
+                        "android.intent.action.VIEW",
+                        "-d",
+                        f"file://{remote_vid}",
+                        "-t",
+                        "video/*",
+                    ],
+                    timeout=6,
+                )
+                # Fallback via content media scan if file:// restricted
+                self.run_cmd(
+                    self.adb_base()
+                    + [
+                        "shell",
+                        "am",
+                        "broadcast",
+                        "-a",
+                        "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+                        "-d",
+                        f"file://{remote_vid}",
+                    ],
+                    timeout=5,
+                )
+                self.set_status(f"Playing prank video '{fname}' on phone!")
+                self.prank_status_lbl.configure(text=f"Status: Playing {fname}", text_color="#A855F7")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def set_animation_scale_prank(self, scale_val):
+        if not self.get_selected_serial():
+            return
+
+        def worker():
+            for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+                self.run_cmd(self.adb_base() + ["shell", "settings", "put", "global", key, scale_val], timeout=4)
+            self.prank_status_lbl.configure(text=f"Status: Slow-Motion {scale_val}x Active!", text_color="#F59E0B")
+            self.set_status("Slow-Motion Lag Prank active! Click 'STOP ALL PRANKS' to restore 1x speed.")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def upside_down_flip_prank(self):
+        if not self.get_selected_serial():
+            return
+
+        def worker():
+            self.run_cmd(self.adb_base() + ["shell", "settings", "put", "system", "accelerometer_rotation", "0"], timeout=4)
+            self.run_cmd(self.adb_base() + ["shell", "settings", "put", "system", "user_rotation", "2"], timeout=4)
+            self.prank_status_lbl.configure(text="Status: Upside-Down Screen Active!", text_color="#3B82F6")
+            self.set_status("Phone flipped upside-down! Click 'STOP ALL PRANKS' to restore normal rotation.")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def ghost_touch_prank(self):
+        if not self.get_selected_serial():
+            return
+
+        def worker():
+            self.run_cmd(self.adb_base() + ["shell", "settings", "put", "system", "show_touches", "1"], timeout=4)
+            self.run_cmd(self.adb_base() + ["shell", "settings", "put", "system", "pointer_location", "1"], timeout=4)
+            w, h = self.get_phone_resolution()
+            for _ in range(3):
+                self.run_cmd(
+                    self.adb_base()
+                    + ["shell", "input", "swipe", str(w // 3), str(h // 3), str((w * 2) // 3), str((h * 2) // 3), "250"],
+                    timeout=4,
+                )
+            self.prank_status_lbl.configure(text="Status: Ghost Touch Overlay Active!", text_color="#F43F5E")
+            self.set_status("Ghost touch lines active! Click 'STOP ALL PRANKS' to hide overlay.")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def send_funny_prank_alert(self):
+        if not self.get_selected_serial():
+            return
+        threading.Thread(
+            target=lambda: (
+                self.run_cmd(
+                    self.adb_base()
+                    + [
+                        "shell",
+                        "cmd notification post -S bigtext -t '⚠ SYSTEM AI ALERT' 'ad_prank' 'AD Wireless Studio detected excess chai levels near phone! ☕😂'",
+                    ],
+                    timeout=5,
+                ),
+                self.set_status("Sent funny notification alert to phone!"),
+            ),
+            daemon=True,
+        ).start()
+
+    def start_prank_freeze_guard(self):
+        if not self.get_selected_serial():
+            messagebox.showwarning("No Phone", "Connect your phone first.")
+            return
+        if self.prank_guard_active:
+            self.stop_all_pranks_and_restore()
+            return
+
+        self.prank_pin_code = self.prank_pin_entry.get().strip() or "1234"
+        self.prank_guard_active = True
+        mode = self.prank_mode_var.get()
+        self.btn_start_guard.configure(text="⏹ Prank Freeze Running (Click Green Button Below to Stop)", fg_color="#EF4444")
+        self.prank_status_lbl.configure(
+            text=f"Status: Prank Freeze Active ({mode}) — Release PIN: {self.prank_pin_code}",
+            text_color="#EF4444",
+        )
+
+        def guard_loop():
+            while self.prank_guard_active and self.alive and self.get_selected_serial():
+                if "Re-Locking" in mode:
+                    self.run_cmd(self.adb_base() + ["shell", "input", "keyevent", "223"], timeout=4)
+                else:
+                    self.run_cmd(
+                        self.adb_base()
+                        + [
+                            "shell",
+                            "am",
+                            "start",
+                            "-a",
+                            "android.intent.action.VIEW",
+                            "-d",
+                            "https://pranx.com/hacker/",
+                        ],
+                        timeout=5,
+                    )
+                time.sleep(2.4)
+
+        threading.Thread(target=guard_loop, daemon=True).start()
+
+    def stop_all_pranks_and_restore(self):
+        self.prank_guard_active = False
+        self.btn_start_guard.configure(text="🚨 Activate Temporary Prank Freeze Guard", fg_color="#F59E0B")
+        self.prank_status_lbl.configure(text="Status: Restoring All Phone Settings to Normal...", text_color="#10B981")
+
+        def worker():
+            if self.get_selected_serial():
+                for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
+                    self.run_cmd(self.adb_base() + ["shell", "settings", "put", "global", key, "1.0"], timeout=4)
+                self.run_cmd(self.adb_base() + ["shell", "settings", "put", "system", "user_rotation", "0"], timeout=4)
+                self.run_cmd(self.adb_base() + ["shell", "settings", "put", "system", "accelerometer_rotation", "1"], timeout=4)
+                self.run_cmd(self.adb_base() + ["shell", "settings", "put", "system", "show_touches", "0"], timeout=4)
+                self.run_cmd(self.adb_base() + ["shell", "settings", "put", "system", "pointer_location", "0"], timeout=4)
+                self.restore_phone_display_normal(blocking=True)
+                self.run_cmd(self.adb_base() + ["shell", "input", "keyevent", "3"], timeout=4)
+            self.after(
+                0,
+                lambda: (
+                    self.prank_status_lbl.configure(
+                        text="Status: All Pranks Stopped — Phone 100% Normal!", text_color="#10B981"
+                    ),
+                    self.set_status("All prank effects cleared and normal display/speed restored!"),
+                ),
+            )
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # =========================================================================
+    # PAGE 6 & 7: QUALITY OPTIONS, ADB SHELL & ABOUT ASAD WATTO
+    # =========================================================================
+    def setup_quality_page(self, parent):
+        frame = ctk.CTkScrollableFrame(parent, corner_radius=14, fg_color=("#FFFFFF", "#111827"))
+        frame.pack(fill="both", expand=True)
         frame.columnconfigure((0, 1), weight=1)
 
         ctk.CTkLabel(
-            frame, text="Quick Preset Profile:", font=ctk.CTkFont(weight="bold")
-        ).grid(row=0, column=0, sticky="w", padx=12, pady=8)
-        self.profile_var = ctk.StringVar(
-            value=self.cfg.get("profile", "Balanced (Default)")
-        )
-        ctk.CTkOptionMenu(
-            frame,
-            variable=self.profile_var,
-            values=list(PROFILES.keys()),
-            command=self.apply_profile_preset,
-        ).grid(row=0, column=1, sticky="ew", padx=12, pady=8)
+            frame, text="🎬 Scrcpy Mirroring Quality & Audio Engine", font=ctk.CTkFont(size=15, weight="bold")
+        ).grid(row=0, column=0, columnspan=2, sticky="w", padx=16, pady=(14, 8))
 
-        ctk.CTkLabel(frame, text="Max Video Resolution:").grid(
-            row=1, column=0, sticky="w", padx=12, pady=7
+        ctk.CTkLabel(frame, text="Quick Preset Profile:", font=ctk.CTkFont(weight="bold")).grid(
+            row=1, column=0, sticky="w", padx=16, pady=7
         )
-        self.res_var = ctk.StringVar(
-            value=self.cfg.get("max_size", "Default (Original)")
-        )
+        self.profile_var = ctk.StringVar(value=self.cfg.get("profile", "Balanced (Default)"))
+        ctk.CTkOptionMenu(
+            frame, variable=self.profile_var, values=list(PROFILES.keys()), command=self.apply_profile_preset
+        ).grid(row=1, column=1, sticky="ew", padx=16, pady=7)
+
+        ctk.CTkLabel(frame, text="Max Video Resolution:").grid(row=2, column=0, sticky="w", padx=16, pady=7)
+        self.res_var = ctk.StringVar(value=self.cfg.get("max_size", "Default (Original)"))
         ctk.CTkOptionMenu(
             frame,
             variable=self.res_var,
-            values=[
-                "Default (Original)",
-                "720",
-                "1080",
-                "1280",
-                "1600",
-                "1920",
-                "2160",
-                "2560",
-            ],
-        ).grid(row=1, column=1, sticky="ew", padx=12, pady=7)
+            values=["Default (Original)", "720", "1080", "1280", "1600", "1920", "2160", "2560"],
+        ).grid(row=2, column=1, sticky="ew", padx=16, pady=7)
 
-        ctk.CTkLabel(frame, text="Video Bitrate:").grid(
-            row=2, column=0, sticky="w", padx=12, pady=7
-        )
+        ctk.CTkLabel(frame, text="Video Bitrate:").grid(row=3, column=0, sticky="w", padx=16, pady=7)
         self.bitrate_var = ctk.StringVar(value=self.cfg.get("bitrate", "8M"))
         ctk.CTkOptionMenu(
-            frame,
-            variable=self.bitrate_var,
-            values=["2M", "4M", "8M", "12M", "16M", "24M", "32M"],
-        ).grid(row=2, column=1, sticky="ew", padx=12, pady=7)
+            frame, variable=self.bitrate_var, values=["2M", "4M", "8M", "12M", "16M", "24M", "32M"]
+        ).grid(row=3, column=1, sticky="ew", padx=16, pady=7)
 
-        ctk.CTkLabel(frame, text="Max Frame Rate (FPS):").grid(
-            row=3, column=0, sticky="w", padx=12, pady=7
-        )
+        ctk.CTkLabel(frame, text="Max Frame Rate (FPS):").grid(row=4, column=0, sticky="w", padx=16, pady=7)
         self.fps_var = ctk.StringVar(value=self.cfg.get("max_fps", "60"))
-        ctk.CTkOptionMenu(
-            frame, variable=self.fps_var, values=["24", "30", "45", "60", "90", "120"]
-        ).grid(row=3, column=1, sticky="ew", padx=12, pady=7)
-
-        ctk.CTkLabel(frame, text="Video Codec:").grid(
-            row=4, column=0, sticky="w", padx=12, pady=7
+        ctk.CTkOptionMenu(frame, variable=self.fps_var, values=["24", "30", "45", "60", "90", "120"]).grid(
+            row=4, column=1, sticky="ew", padx=16, pady=7
         )
+
+        ctk.CTkLabel(frame, text="Video Codec:").grid(row=5, column=0, sticky="w", padx=16, pady=7)
         self.codec_var = ctk.StringVar(value=self.cfg.get("video_codec", "h264"))
-        ctk.CTkOptionMenu(
-            frame, variable=self.codec_var, values=["h264", "h265", "av1"]
-        ).grid(row=4, column=1, sticky="ew", padx=12, pady=7)
-
-        ctk.CTkLabel(frame, text="Audio Capture Source:").grid(
-            row=5, column=0, sticky="w", padx=12, pady=7
+        ctk.CTkOptionMenu(frame, variable=self.codec_var, values=["h264", "h265", "av1"]).grid(
+            row=5, column=1, sticky="ew", padx=16, pady=7
         )
+
+        ctk.CTkLabel(frame, text="Audio Capture Source:").grid(row=6, column=0, sticky="w", padx=16, pady=7)
         self.audio_src_var = ctk.StringVar(value=self.cfg.get("audio_source", "output"))
-        ctk.CTkOptionMenu(
-            frame, variable=self.audio_src_var, values=["output", "mic"]
-        ).grid(row=5, column=1, sticky="ew", padx=12, pady=7)
+        ctk.CTkOptionMenu(frame, variable=self.audio_src_var, values=["output", "mic"]).grid(
+            row=6, column=1, sticky="ew", padx=16, pady=7
+        )
 
         self.sw_audio = ctk.CTkSwitch(frame, text="Forward Phone Audio to PC")
         if self.cfg.get("audio_enabled", True):
             self.sw_audio.select()
-        self.sw_audio.grid(row=6, column=0, sticky="w", padx=12, pady=8)
+        self.sw_audio.grid(row=7, column=0, sticky="w", padx=16, pady=8)
 
-        self.sw_awake = ctk.CTkSwitch(frame, text="Keep Phone Awake While Connected")
+        self.sw_awake = ctk.CTkSwitch(frame, text="Keep Phone CPU Awake While Connected")
         if self.cfg.get("stay_awake", True):
             self.sw_awake.select()
-        self.sw_awake.grid(row=6, column=1, sticky="w", padx=12, pady=8)
-
-        self.sw_screen_off = ctk.CTkSwitch(
-            frame, text="Turn Physical Phone Screen OFF During Mirroring"
-        )
-        if self.cfg.get("turn_screen_off", False):
-            self.sw_screen_off.select()
-        self.sw_screen_off.grid(row=7, column=0, sticky="w", padx=12, pady=8)
+        self.sw_awake.grid(row=7, column=1, sticky="w", padx=16, pady=8)
 
         self.sw_top = ctk.CTkSwitch(frame, text="Always on Top Window")
         if self.cfg.get("always_on_top", False):
             self.sw_top.select()
-        self.sw_top.grid(row=7, column=1, sticky="w", padx=12, pady=8)
+        self.sw_top.grid(row=8, column=0, sticky="w", padx=16, pady=8)
 
-        self.sw_fullscreen = ctk.CTkSwitch(frame, text="Start in Fullscreen Mode")
+        self.sw_fullscreen = ctk.CTkSwitch(frame, text="Launch in Fullscreen")
         if self.cfg.get("fullscreen", False):
             self.sw_fullscreen.select()
-        self.sw_fullscreen.grid(row=8, column=0, sticky="w", padx=12, pady=8)
+        self.sw_fullscreen.grid(row=8, column=1, sticky="w", padx=16, pady=8)
 
         self.sw_borderless = ctk.CTkSwitch(frame, text="Frameless / Borderless Window")
         if self.cfg.get("borderless", False):
             self.sw_borderless.select()
-        self.sw_borderless.grid(row=8, column=1, sticky="w", padx=12, pady=8)
+        self.sw_borderless.grid(row=9, column=0, sticky="w", padx=16, pady=8)
 
-        self.sw_touches = ctk.CTkSwitch(frame, text="Show Finger Touches on Phone")
+        self.sw_touches = ctk.CTkSwitch(frame, text="Show Finger Touches")
         if self.cfg.get("show_touches", False):
             self.sw_touches.select()
-        self.sw_touches.grid(row=9, column=0, sticky="w", padx=12, pady=8)
+        self.sw_touches.grid(row=9, column=1, sticky="w", padx=16, pady=8)
 
-        self.sw_readonly = ctk.CTkSwitch(frame, text="View-Only Mode (Disable Control)")
+        self.sw_readonly = ctk.CTkSwitch(frame, text="View-Only Mode")
         if self.cfg.get("read_only", False):
             self.sw_readonly.select()
-        self.sw_readonly.grid(row=9, column=1, sticky="w", padx=12, pady=8)
+        self.sw_readonly.grid(row=10, column=0, sticky="w", padx=16, pady=8)
 
-        self.sw_record = ctk.CTkSwitch(frame, text="Auto-Record Session to MP4 Video")
+        self.sw_record = ctk.CTkSwitch(frame, text="Auto-Record Session to MP4")
         if self.cfg.get("record_mp4", False):
             self.sw_record.select()
-        self.sw_record.grid(row=10, column=0, sticky="w", padx=12, pady=10)
+        self.sw_record.grid(row=10, column=1, sticky="w", padx=16, pady=8)
 
         ctk.CTkButton(
             frame,
-            text="Open Saved Recordings Folder",
-            fg_color="#374151",
-            hover_color="#4B5563",
-            command=lambda: os.startfile(self.recordings_dir)
-            if hasattr(os, "startfile")
-            else None,
-        ).grid(row=10, column=1, sticky="ew", padx=12, pady=10)
+            text="📂 Open Saved Recordings Folder",
+            fg_color="#334155",
+            command=lambda: os.startfile(self.recordings_dir) if hasattr(os, "startfile") else None,
+        ).grid(row=11, column=0, columnspan=2, sticky="ew", padx=16, pady=12)
 
     def apply_profile_preset(self, choice):
         preset = PROFILES.get(choice)
@@ -1604,112 +2297,140 @@ class ScrcpyForWindowsApp(ctk.CTk):
         self.bitrate_var.set(preset["bitrate"])
         self.fps_var.set(preset["max_fps"])
         self.codec_var.set(preset["video_codec"])
-        if choice == "Stealth Screen-Off Control":
-            self.sw_screen_off.select()
-            self.sw_awake.select()
         self.set_status(f"Applied preset: {choice}")
 
-    # ---------------- TAB 5: ADB TERMINAL ----------------
-    def setup_terminal_tab(self):
-        chips = ctk.CTkFrame(self.tab_terminal, fg_color="transparent")
-        chips.pack(fill="x", padx=8, pady=(6, 2))
-        ctk.CTkLabel(chips, text="Quick Commands:").pack(side="left", padx=(4, 8))
+    def setup_terminal_about_page(self, parent):
+        parent.columnconfigure(0, weight=6)
+        parent.columnconfigure(1, weight=4)
+        parent.rowconfigure(0, weight=1)
+
+        # LEFT: ADB TERMINAL
+        term_card = ctk.CTkFrame(parent, corner_radius=14, fg_color=("#FFFFFF", "#111827"))
+        term_card.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+
+        chips = ctk.CTkFrame(term_card, fg_color="transparent")
+        chips.pack(fill="x", padx=10, pady=(10, 4))
         for label, cmd in [
-            (
-                "Device Info",
-                "getprop ro.product.manufacturer && getprop ro.product.model && getprop ro.build.version.release",
-            ),
-            ("Battery Status", "dumpsys battery"),
+            ("Device Info", "getprop ro.product.manufacturer && getprop ro.product.model"),
+            ("Battery", "dumpsys battery"),
             ("Wi-Fi IP", "ip route"),
-            ("Keep Wi-Fi Awake Always", "settings put global wifi_sleep_policy 2"),
+            ("Power State", "dumpsys power | grep mWakefulness"),
         ]:
             ctk.CTkButton(
                 chips,
                 text=label,
-                height=28,
-                width=145,
-                fg_color="#374151",
-                hover_color="#4B5563",
+                height=26,
+                width=95,
+                fg_color="#334155",
                 command=lambda c=cmd: self.execute_shell_preset(c),
             ).pack(side="left", padx=3)
 
-        ctk.CTkButton(
-            chips,
-            text="Clear Output",
-            height=28,
-            width=95,
-            fg_color="#DC2626",
-            hover_color="#B91C1C",
-            command=lambda: self.term_output.delete("1.0", "end"),
-        ).pack(side="right", padx=4)
-
-        cmd_bar = ctk.CTkFrame(self.tab_terminal, fg_color="transparent")
-        cmd_bar.pack(fill="x", padx=8, pady=6)
-
-        self.term_entry = ctk.CTkEntry(
-            cmd_bar, placeholder_text="Enter ADB shell command (e.g. dumpsys display)"
-        )
-        self.term_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        cmd_bar = ctk.CTkFrame(term_card, fg_color="transparent")
+        cmd_bar.pack(fill="x", padx=10, pady=6)
+        self.term_entry = ctk.CTkEntry(cmd_bar, placeholder_text="Enter ADB shell command...")
+        self.term_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self.term_entry.bind("<Return>", lambda _e: self.run_terminal_cmd())
-
-        ctk.CTkButton(
-            cmd_bar, text="Run Shell Command", command=self.run_terminal_cmd
-        ).pack(side="right")
+        ctk.CTkButton(cmd_bar, text="Run", width=80, fg_color="#10B981", text_color="#022C22", command=self.run_terminal_cmd).pack(
+            side="right"
+        )
 
         self.term_output = ctk.CTkTextbox(
-            self.tab_terminal, font=ctk.CTkFont(family="Consolas", size=12)
+            term_card, font=ctk.CTkFont(family="Consolas", size=12), corner_radius=10
         )
-        self.term_output.pack(fill="both", expand=True, padx=8, pady=6)
+        self.term_output.pack(fill="both", expand=True, padx=10, pady=(2, 10))
 
-    # ---------------- TAB 6: SETTINGS & GUIDE ----------------
-    def setup_about_tab(self):
-        box = ctk.CTkScrollableFrame(self.tab_about)
-        box.pack(fill="both", expand=True, padx=10, pady=10)
-
-        top_row = ctk.CTkFrame(box, corner_radius=10)
-        top_row.pack(fill="x", padx=6, pady=6)
+        # RIGHT: UI LAYOUT / ACCENT CUSTOMIZER & AUTHOR BRANDING CARD
+        about_card = ctk.CTkFrame(parent, corner_radius=14, fg_color=("#FFFFFF", "#111827"))
+        about_card.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
 
         ctk.CTkLabel(
-            top_row, text="Appearance Theme:", font=ctk.CTkFont(weight="bold")
-        ).pack(side="left", padx=14, pady=12)
+            about_card, text="🎨 Studio UI & Layout Settings", font=ctk.CTkFont(size=14, weight="bold")
+        ).pack(anchor="w", padx=14, pady=(12, 6))
+
+        t_row = ctk.CTkFrame(about_card, fg_color="transparent")
+        t_row.pack(fill="x", padx=14, pady=4)
+        ctk.CTkLabel(t_row, text="Appearance:").pack(side="left")
         self.theme_var = ctk.StringVar(value=self.cfg.get("theme", "Dark"))
         ctk.CTkOptionMenu(
-            top_row,
-            variable=self.theme_var,
-            values=["Dark", "Light", "System"],
-            command=self.change_theme,
+            t_row, variable=self.theme_var, values=["Dark", "Light", "System"], width=140, command=self.change_theme
+        ).pack(side="right")
+
+        a_row = ctk.CTkFrame(about_card, fg_color="transparent")
+        a_row.pack(fill="x", padx=14, pady=4)
+        ctk.CTkLabel(a_row, text="Studio Accent:").pack(side="left")
+        self.accent_var = ctk.StringVar(value=self.cfg.get("accent_preset", "Cyber Emerald"))
+        ctk.CTkOptionMenu(
+            a_row,
+            variable=self.accent_var,
+            values=list(ACCENT_COLORS.keys()),
             width=140,
-        ).pack(side="left", padx=6, pady=12)
+            command=self.change_accent_preset,
+        ).pack(side="right")
 
         ctk.CTkButton(
-            top_row,
-            text="Custom scrcpy Folder (Optional)",
-            fg_color="#374151",
-            hover_color="#4B5563",
+            about_card,
+            text="Select Custom scrcpy Folder (Optional)",
+            fg_color="#334155",
             command=self.select_engine_folder,
-        ).pack(side="right", padx=14, pady=12)
+        ).pack(fill="x", padx=14, pady=10)
 
-        guide_text = (
-            "NEW IN v2.0 — QUICK TIPS:\n"
-            "• Auto-Saved Recent IPs: Every wireless IP you connect is saved automatically on Tab 1 for 1-click reconnect.\n"
-            "• Home Wi-Fi Scanner: Click 'Scan My Wi-Fi Network' to discover active phones on your home Wi-Fi and send a connection/Allow request.\n"
-            "• ZArchiver PC ⇄ Phone Copy/Paste: Copy any file on your Windows PC (Ctrl+C), click inside the Phone ZArchiver list, and press Ctrl+V! Or press Ctrl+C on any Phone file and Ctrl+V directly onto your Windows Desktop!\n"
-            "• Control Phone While Screen is OFF: Click 'Mirror (Phone Screen OFF)' at the top bar or save your PIN in Tab 3 to wake & unlock your phone remotely even when its screen is off."
-        )
-        guide_card = ctk.CTkTextbox(box, height=230, font=ctk.CTkFont(size=13))
-        guide_card.pack(fill="x", padx=6, pady=8)
-        guide_card.insert("1.0", guide_text)
-        guide_card.configure(state="disabled")
+        # Author Profile Card (AD Wireless Studio by Asad Watto)
+        dev_box = ctk.CTkFrame(about_card, corner_radius=12, fg_color=("#E2E8F0", "#0F172A"))
+        dev_box.pack(fill="both", expand=True, padx=14, pady=(4, 14))
 
+        ctk.CTkLabel(
+            dev_box,
+            text="⚡ AD Wireless Studio v3.0",
+            font=ctk.CTkFont(size=16, weight="bold"),
+            text_color="#10B981",
+        ).pack(pady=(14, 2))
+        ctk.CTkLabel(
+            dev_box,
+            text="Designed & Published by Asad Watto",
+            font=ctk.CTkFont(size=12, weight="bold"),
+        ).pack(pady=2)
+        ctk.CTkLabel(
+            dev_box,
+            text=f"Contact: {AUTHOR_EMAIL}",
+            font=ctk.CTkFont(size=11),
+            text_color="gray55",
+        ).pack(pady=(2, 10))
+
+        import webbrowser
+        ctk.CTkButton(
+            dev_box,
+            text="🌐 GitHub (@asadwatto)",
+            height=32,
+            fg_color="#1E293B",
+            hover_color="#334155",
+            command=lambda: webbrowser.open(AUTHOR_GITHUB),
+        ).pack(fill="x", padx=16, pady=4)
+        ctk.CTkButton(
+            dev_box,
+            text="✈ Telegram (@rubymods)",
+            height=32,
+            fg_color="#0284C7",
+            hover_color="#0369A1",
+            command=lambda: webbrowser.open(AUTHOR_TELEGRAM),
+        ).pack(fill="x", padx=16, pady=4)
+
+    # =========================================================================
+    # CORE METHODS: THEME, TRUE SCREEN-OFF ENGINE, ADB & ZARCHIVER ACTIONS
+    # =========================================================================
     def change_theme(self, mode):
         ctk.set_appearance_mode(mode)
         self.cfg["theme"] = mode
         self.save_config()
 
+    def change_accent_preset(self, preset_name):
+        self.cfg["accent_preset"] = preset_name
+        self.save_config()
+        self.configure_treeview_style()
+        self.switch_page("terminal")
+        self.set_status(f"Applied '{preset_name}' layout accent! Restart app anytime for full header refresh.")
+
     def select_engine_folder(self):
-        folder = filedialog.askdirectory(
-            title="Select folder containing scrcpy.exe and adb.exe"
-        )
+        folder = filedialog.askdirectory(title="Select folder containing scrcpy.exe and adb.exe")
         if folder and os.path.isfile(os.path.join(folder, "scrcpy.exe")):
             self.engine_dir = folder
             self.adb_path = os.path.join(folder, "adb.exe")
@@ -1717,12 +2438,34 @@ class ScrcpyForWindowsApp(ctk.CTk):
             self.cfg["custom_engine_dir"] = folder
             self.save_config()
             self.refresh_devices()
-        elif folder:
-            messagebox.showwarning(
-                "Not Found", "scrcpy.exe was not found in the selected folder."
-            )
 
-    # ---------------- CORE ADB & DEVICE LOGIC ----------------
+    def startup_sequence(self):
+        self.refresh_pc_files()
+        last_ip = self.cfg.get("last_wireless_ip", "").strip()
+        if last_ip and self.cfg.get("auto_reconnect_startup", True) and os.path.isfile(self.adb_path):
+            def _auto_conn():
+                self.set_status(f"Auto-reconnecting to last saved phone ({last_ip})...")
+                self.run_cmd([self.adb_path, "connect", last_ip], timeout=6)
+                self.refresh_devices()
+            threading.Thread(target=_auto_conn, daemon=True).start()
+        else:
+            self.refresh_devices()
+
+    def wireless_keepalive_tick(self):
+        """Prevents Android OS & Wi-Fi chip from sleeping when physical screen looks OFF."""
+        if not self.alive:
+            return
+        serial = self.get_selected_serial()
+        if serial and self.sw_keepalive.get():
+            def _ping():
+                if ":" in serial:
+                    self.run_cmd([self.adb_path, "-s", serial, "shell", "echo", "ad_awake"], timeout=5)
+                if self.sw_header_screen_off.get():
+                    # Keep Android power manager awake without turning on backlight unnecessarily
+                    self.run_cmd([self.adb_path, "-s", serial, "shell", "svc", "power", "stayon", "true"], timeout=5)
+            threading.Thread(target=_ping, daemon=True).start()
+        self.after(18000, self.wireless_keepalive_tick)
+
     def get_selected_serial(self):
         val = self.device_var.get()
         if not val or val.startswith("No Device"):
@@ -1734,28 +2477,83 @@ class ScrcpyForWindowsApp(ctk.CTk):
         return [self.adb_path, "-s", serial] if serial else [self.adb_path]
 
     def log_device_box(self, msg):
-        def _append():
-            self.device_status_box.insert("end", msg + "\n")
-            self.device_status_box.see("end")
+        if not self.alive:
+            return
+        self.after(
+            0,
+            lambda: (
+                self.device_status_box.insert("end", msg + "\n"),
+                self.device_status_box.see("end"),
+            ),
+        )
 
-        self.after(0, _append)
+    def record_recent_ip(self, addr, model_name=""):
+        addr = addr.strip()
+        if not addr:
+            return
+        now_str = datetime.datetime.now().strftime("%d %b %H:%M")
+        items = [x for x in self.cfg.get("recent_wireless", []) if isinstance(x, dict)]
+        existing_name = ""
+        filtered = []
+        for item in items:
+            if item.get("addr") == addr:
+                existing_name = item.get("name", "")
+            else:
+                filtered.append(item)
+        final_name = model_name or existing_name or "Android Phone"
+        filtered.insert(0, {"addr": addr, "name": final_name, "time": now_str})
+        self.cfg["recent_wireless"] = filtered[:15]
+        self.cfg["last_wireless_ip"] = addr
+        self.save_config()
+        self.after(0, self.render_recent_ips)
 
-    def on_device_changed(self):
-        self.apply_phone_stay_alive_policy()
-        self.list_remote_files()
-
-    def apply_phone_stay_alive_policy(self):
-        if not self.sw_keepalive.get() or not self.get_selected_serial():
+    def render_recent_ips(self):
+        for w in self.recent_list_frame.winfo_children():
+            w.destroy()
+        items = self.cfg.get("recent_wireless", [])
+        if not items:
+            ctk.CTkLabel(
+                self.recent_list_frame,
+                text="Connect once via Wi-Fi and your IP stays saved here permanently!",
+                text_color="gray55",
+                font=ctk.CTkFont(size=11),
+            ).pack(pady=14)
             return
 
-        def worker():
-            # Prevent Wi-Fi from sleeping when phone screen turns off!
-            self.run_cmd(
-                self.adb_base() + ["shell", "settings", "put", "global", "wifi_sleep_policy", "2"],
-                timeout=6,
+        for entry in items:
+            addr = entry.get("addr", "")
+            name = entry.get("name", "Phone")
+            tm = entry.get("time", "")
+            row = ctk.CTkFrame(self.recent_list_frame, corner_radius=8, fg_color=("#F1F5F9", "#1E293B"))
+            row.pack(fill="x", pady=3, padx=2)
+            ctk.CTkLabel(row, text=f"{name}  •  {addr}", font=ctk.CTkFont(size=12, weight="bold")).pack(
+                side="left", padx=10, pady=6
             )
+            if tm:
+                ctk.CTkLabel(row, text=tm, font=ctk.CTkFont(size=10), text_color="gray55").pack(side="left", padx=4)
+            ctk.CTkButton(
+                row, text="✕", width=28, height=26, fg_color="#475569", hover_color="#EF4444",
+                command=lambda a=addr: self.remove_recent_ip(a),
+            ).pack(side="right", padx=(2, 6), pady=4)
+            ctk.CTkButton(
+                row, text="Connect", width=82, height=26, fg_color="#10B981", text_color="#022C22",
+                font=ctk.CTkFont(weight="bold"), command=lambda a=addr: self.quick_reconnect(a),
+            ).pack(side="right", padx=3, pady=4)
 
-        threading.Thread(target=worker, daemon=True).start()
+    def quick_reconnect(self, addr):
+        self.connect_ip_entry.delete(0, "end")
+        self.connect_ip_entry.insert(0, addr)
+        self.wireless_connect(addr)
+
+    def remove_recent_ip(self, addr):
+        self.cfg["recent_wireless"] = [x for x in self.cfg.get("recent_wireless", []) if x.get("addr") != addr]
+        self.save_config()
+        self.render_recent_ips()
+
+    def clear_recent_ips(self):
+        self.cfg["recent_wireless"] = []
+        self.save_config()
+        self.render_recent_ips()
 
     def refresh_devices(self):
         def worker():
@@ -1770,31 +2568,28 @@ class ScrcpyForWindowsApp(ctk.CTk):
                     continue
                 parts = line.split()
                 if len(parts) >= 2 and parts[1] == "device":
+                    serial = parts[0]
                     model = ""
                     for p in parts[2:]:
                         if p.startswith("model:"):
                             model = p.split(":", 1)[1]
-                    disp = f"{parts[0]} ({model})" if model else parts[0]
-                    devices.append((parts[0], model, disp))
+                    label = f"{serial} ({model})" if model else serial
+                    devices.append(label)
+                    if ":" in serial:
+                        self.record_recent_ip(serial, model)
 
             def update_ui():
                 cur = self.device_var.get()
                 if devices:
-                    disp_list = [d[2] for d in devices]
-                    self.device_menu.configure(values=disp_list)
-                    if cur not in disp_list:
-                        self.device_var.set(disp_list[0])
-                    # Auto-save wireless IPs with model name!
-                    for serial_id, model_name, _ in devices:
-                        if ":" in serial_id:
-                            self.add_recent_ip(serial_id, model_name or "Wireless Phone")
-                    self.set_status(f"Connected: {devices[0][2]}")
-                    self.apply_phone_stay_alive_policy()
+                    self.device_menu.configure(values=devices)
+                    if cur not in devices:
+                        self.device_var.set(devices[0])
+                    self.set_status(f"Connected: {devices[0]} — All Backend Systems Active!")
                     self.list_remote_files()
                 else:
                     self.device_menu.configure(values=["No Device Connected"])
                     self.device_var.set("No Device Connected")
-                    self.set_status("No phone connected — click a Saved IP or Scan Wi-Fi.")
+                    self.set_status("No phone connected — click a Saved IP, Scan Wi-Fi, or plug USB.")
                 self.device_status_box.delete("1.0", "end")
                 self.device_status_box.insert("end", out + "\n")
 
@@ -1808,11 +2603,13 @@ class ScrcpyForWindowsApp(ctk.CTk):
             return
         if ":" not in addr:
             addr = f"{addr}:5555"
-        self.add_recent_ip(addr, "Wireless Phone")
+        self.connect_ip_entry.delete(0, "end")
+        self.connect_ip_entry.insert(0, addr)
+        self.record_recent_ip(addr)
 
         def worker():
             self.set_status(f"Connecting to {addr}...")
-            _, out = self.run_cmd([self.adb_path, "connect", addr])
+            _, out = self.run_cmd([self.adb_path, "connect", addr], timeout=10)
             self.log_device_box(out)
             self.refresh_devices()
 
@@ -1821,50 +2618,32 @@ class ScrcpyForWindowsApp(ctk.CTk):
     def auto_switch_usb_to_wifi(self):
         serial = self.get_selected_serial()
         if not serial:
-            messagebox.showinfo(
-                "Connect USB First",
-                "Plug in your phone via USB cable once so its Wi-Fi IP can be configured and saved permanently.",
-            )
+            messagebox.showinfo("Connect USB Once", "Plug in your phone via USB cable once to configure permanent Wi-Fi mode!")
             return
 
         def worker():
-            self.set_status("Reading phone Wi-Fi IP & enabling wireless mode...")
+            self.set_status("Configuring phone Wi-Fi port 5555...")
             _, route_out = self.run_cmd(self.adb_base() + ["shell", "ip", "route"])
-            ips = re.findall(r"src\s+(\d+\.\d+\.\d+\.\d+)", route_out)
-            # Keep Wi-Fi awake even when phone screen turns off
-            self.run_cmd(
-                self.adb_base() + ["shell", "settings", "put", "global", "wifi_sleep_policy", "2"]
-            )
+            ip_match = re.search(r"src\s+(\d+\.\d+\.\d+\.\d+)", route_out)
             _, tcp_out = self.run_cmd(self.adb_base() + ["tcpip", "5555"])
             self.log_device_box(tcp_out)
-            time.sleep(1.2)
-            if ips:
-                phone_ip = f"{ips[-1]}:5555"
-                self.after(
-                    0,
-                    lambda: (
-                        self.connect_ip_entry.delete(0, "end"),
-                        self.connect_ip_entry.insert(0, phone_ip),
-                    ),
-                )
-                _, conn_out = self.run_cmd([self.adb_path, "connect", phone_ip])
-                self.add_recent_ip(phone_ip, "Wi-Fi Phone")
-                self.log_device_box(f"Auto-connected Wi-Fi: {conn_out}")
-                self.set_status(
-                    f"Saved & connected on {phone_ip}! You can unplug the USB cable now."
-                )
+            time.sleep(1.0)
+            if ip_match:
+                phone_ip = f"{ip_match.group(1)}:5555"
+                self.after(0, lambda: (self.connect_ip_entry.delete(0, "end"), self.connect_ip_entry.insert(0, phone_ip)))
+                _, conn_out = self.run_cmd([self.adb_path, "connect", phone_ip], timeout=8)
+                self.record_recent_ip(phone_ip)
+                self.log_device_box(f"Wi-Fi Connected & Saved: {conn_out}")
+                self.set_status(f"Wi-Fi active ({phone_ip})! Unplug the USB cable now.")
                 self.refresh_devices()
             else:
-                self.set_status("TCP/IP 5555 enabled! Click 'Scan My Wi-Fi Network' to connect.")
+                self.set_status("TCP/IP 5555 enabled! Click 'Scan Home Wi-Fi' to connect.")
 
         threading.Thread(target=worker, daemon=True).start()
 
     def disconnect_all(self):
         threading.Thread(
-            target=lambda: (
-                self.log_device_box(self.run_cmd([self.adb_path, "disconnect"])[1]),
-                self.refresh_devices(),
-            ),
+            target=lambda: (self.log_device_box(self.run_cmd([self.adb_path, "disconnect"])[1]), self.refresh_devices()),
             daemon=True,
         ).start()
 
@@ -1872,147 +2651,401 @@ class ScrcpyForWindowsApp(ctk.CTk):
         addr = self.pair_ip_entry.get().strip()
         code = self.pair_code_entry.get().strip()
         if not addr or not code:
-            messagebox.showwarning(
-                "Missing Info", "Enter both Pairing IP:Port and the 6-digit pairing code."
-            )
+            messagebox.showwarning("Missing Info", "Enter both Pairing IP:Port and 6-digit code.")
             return
+        threading.Thread(
+            target=lambda: (
+                self.set_status(f"Pairing with {addr}..."),
+                self.log_device_box(self.run_cmd([self.adb_path, "pair", addr, code])[1]),
+                self.set_status("Paired! Click 'Scan Home Wi-Fi' to connect."),
+            ),
+            daemon=True,
+        ).start()
+
+    def get_local_lan_ip(self):
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.settimeout(1.0)
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            s.close()
+            return ip
+        except Exception:
+            try:
+                return socket.gethostbyname(socket.gethostname())
+            except Exception:
+                return ""
+
+    def scan_home_wifi_devices(self):
+        self.btn_scan_wifi.configure(state="disabled", text="Scanning...")
+        for w in self.wifi_scan_frame.winfo_children():
+            w.destroy()
+        ctk.CTkLabel(self.wifi_scan_frame, text="Scanning your home Wi-Fi router...", text_color="#10B981").pack(pady=20)
 
         def worker():
-            self.set_status(f"Pairing with {addr}...")
-            _, out = self.run_cmd([self.adb_path, "pair", addr, code])
-            self.log_device_box(out)
-            if "successfully paired" in out.lower():
-                self.set_status("Paired! Scanning Wi-Fi to auto-connect your phone...")
-                self.scan_home_wifi_devices()
-            else:
-                self.set_status("Pairing finished — check status log.")
+            local_ip = self.get_local_lan_ip()
+            if not local_ip or "." not in local_ip or local_ip.startswith("127."):
+                self.after(0, lambda: self.finish_wifi_scan([], "Could not detect PC Wi-Fi IP."))
+                return
+            prefix = ".".join(local_ip.split(".")[:3]) + "."
+            found_map = {}
+
+            if os.path.isfile(self.adb_path):
+                ok_m, mdns_out = self.run_cmd([self.adb_path, "mdns", "services"], timeout=4)
+                if ok_m and mdns_out:
+                    for line in mdns_out.splitlines():
+                        m = re.search(r"(\d+\.\d+\.\d+\.\d+):(\d+)", line)
+                        if m:
+                            dip, dport = m.group(1), int(m.group(2))
+                            is_pair = "pairing" in line.lower()
+                            found_map[dip] = {
+                                "ip": dip,
+                                "port": dport,
+                                "badge": f"Android Pairing :{dport}" if is_pair else f"Wireless ADB :{dport}",
+                                "mac": "mDNS Android",
+                                "is_pair": is_pair,
+                                "priority": 0,
+                            }
+
+            def probe_host(host_ip):
+                if host_ip == local_ip:
+                    return None
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.settimeout(0.22)
+                rc = s.connect_ex((host_ip, 5555))
+                s.close()
+                if rc == 0:
+                    return (host_ip, 5555, "ADB Ready (:5555)", 1)
+                for p in (62078, 80, 443):
+                    s2 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    s2.settimeout(0.11)
+                    rc2 = s2.connect_ex((host_ip, p))
+                    s2.close()
+                    if rc2 in (0, 10061):
+                        return (host_ip, 5555, "Online on Wi-Fi", 2)
+                return None
+
+            all_ips = [f"{prefix}{i}" for i in range(1, 255)]
+            with ThreadPoolExecutor(max_workers=64) as pool:
+                for fut in as_completed([pool.submit(probe_host, hip) for hip in all_ips]):
+                    res = fut.result()
+                    if res:
+                        hip, prt, bdg, prio = res
+                        if hip not in found_map or prio < found_map[hip]["priority"]:
+                            found_map[hip] = {"ip": hip, "port": prt, "badge": bdg, "mac": "", "is_pair": False, "priority": prio}
+
+            ok_arp, arp_out = self.run_cmd(["arp", "-a"], timeout=5)
+            if ok_arp and arp_out:
+                for line in arp_out.splitlines():
+                    m = re.search(r"(\d+\.\d+\.\d+\.\d+)\s+([0-9a-fA-F\-:]{17})\s+(\w+)", line)
+                    if m:
+                        aip, mac, kind = m.group(1), m.group(2), m.group(3).lower()
+                        if not aip.startswith(prefix) or aip == local_ip or aip.endswith(".255") or kind == "static":
+                            continue
+                        if mac.lower() in ("ff-ff-ff-ff-ff-ff", "00-00-00-00-00-00"):
+                            continue
+                        if aip in found_map:
+                            if not found_map[aip]["mac"]:
+                                found_map[aip]["mac"] = mac
+                        else:
+                            found_map[aip] = {"ip": aip, "port": 5555, "badge": "Active on Wi-Fi", "mac": mac, "is_pair": False, "priority": 3}
+
+            results = sorted(found_map.values(), key=lambda d: (d["priority"], [int(x) for x in d["ip"].split(".")]))
+            self.after(0, lambda: self.finish_wifi_scan(results, f"Found {len(results)} active devices on Wi-Fi."))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    # ---------------- LAUNCH SCRCPY (NORMAL OR PHONE-SCREEN-OFF STEALTH MODE) ----------------
-    def launch_scrcpy(self, force_screen_off=False):
+    def finish_wifi_scan(self, devices, status_msg):
+        self.btn_scan_wifi.configure(state="normal", text="🔍 Scan Home Wi-Fi")
+        self.set_status(status_msg)
+        for w in self.wifi_scan_frame.winfo_children():
+            w.destroy()
+        if not devices:
+            ctk.CTkLabel(self.wifi_scan_frame, text="No devices found — verify PC & Phone share the same Wi-Fi.", text_color="gray55").pack(pady=18)
+            return
+
+        for dev in devices:
+            ip, port, badge, mac = dev["ip"], dev["port"], dev["badge"], dev["mac"]
+            is_adb = dev["priority"] in (0, 1)
+            row = ctk.CTkFrame(
+                self.wifi_scan_frame, corner_radius=8, fg_color=("#ECFDF5" if is_adb else "#F1F5F9", "#064E3B" if is_adb else "#1E293B")
+            )
+            row.pack(fill="x", pady=3, padx=2)
+            ctk.CTkLabel(
+                row, text=f"{ip}:{port}  [{badge}]" + (f"  • {mac}" if mac else ""), font=ctk.CTkFont(size=12, weight="bold" if is_adb else "normal")
+            ).pack(side="left", padx=10, pady=7)
+            if dev.get("is_pair"):
+                ctk.CTkButton(
+                    row, text="Use Pair IP", width=95, height=26, fg_color="#6366F1",
+                    command=lambda a=f"{ip}:{port}": (self.pair_ip_entry.delete(0, "end"), self.pair_ip_entry.insert(0, a)),
+                ).pack(side="right", padx=6, pady=5)
+            else:
+                ctk.CTkButton(
+                    row, text="Connect / Ping", width=125, height=26, fg_color="#10B981" if is_adb else "#2563EB",
+                    text_color="#022C22" if is_adb else "#FFFFFF",
+                    command=lambda i=ip, p=port: self.connect_and_ping_wifi_device(i, p),
+                ).pack(side="right", padx=6, pady=5)
+
+    def connect_and_ping_wifi_device(self, ip, port):
+        target = f"{ip}:{port}"
+        self.connect_ip_entry.delete(0, "end")
+        self.connect_ip_entry.insert(0, target)
+
+        def worker():
+            self.set_status(f"Connecting & sending Allow notification to {target}...")
+            _, out = self.run_cmd([self.adb_path, "connect", target], timeout=8)
+            self.log_device_box(out)
+            low = out.lower()
+            if "connected to" in low or "already connected" in low:
+                self.record_recent_ip(target)
+                self.run_cmd(
+                    [self.adb_path, "-s", target, "shell", "cmd notification post -t 'AD Wireless Studio' 'ad_conn' 'Connected to Laptop!'"],
+                    timeout=5,
+                )
+                self.refresh_devices()
+            elif "unauthorized" in low:
+                self.record_recent_ip(target)
+                self.set_status(f"Allow prompt triggered on {ip}! Tap 'Allow' on phone screen.")
+                self.refresh_devices()
+            else:
+                self.set_status(f"{ip} is online, but ADB port {port} is closed — connect USB once & click '1-Click USB ➔ Wi-Fi'.")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # =========================================================================
+    # FIXED TRUE SCREEN-OFF ENGINE: CPU 100% AWAKE + BLACKOUT DISPLAY!
+    # =========================================================================
+    def get_phone_resolution(self):
+        _, out = self.run_cmd(self.adb_base() + ["shell", "wm", "size"], timeout=4)
+        m = re.search(r"(\d+)x(\d+)", out)
+        return (int(m.group(1)), int(m.group(2))) if m else (1080, 2400)
+
+    def wake_and_unlock_phone(self, blocking=False):
+        if not self.get_selected_serial():
+            return
+
+        def _do_wake():
+            self.set_status("Waking Android CPU & unlocking lockscreen...")
+            # Keep CPU & WindowManager awake even on battery/AC/USB/Wireless!
+            self.run_cmd(self.adb_base() + ["shell", "svc", "power", "stayon", "true"], timeout=4)
+            self.run_cmd(self.adb_base() + ["shell", "input", "keyevent", "224"], timeout=4)
+            time.sleep(0.4)
+            self.run_cmd(self.adb_base() + ["shell", "wm", "dismiss-keyguard"], timeout=4)
+            _, win_out = self.run_cmd(self.adb_base() + ["shell", "dumpsys", "window", "policy"], timeout=4)
+            w, h = self.get_phone_resolution()
+            cx = w // 2
+            self.run_cmd(
+                self.adb_base() + ["shell", "input", "swipe", str(cx), str(int(h * 0.78)), str(cx), str(int(h * 0.22)), "220"],
+                timeout=4,
+            )
+            pin = self.pin_entry.get().strip()
+            if pin and ("Keyguard" in win_out or "showing=true" in win_out.lower() or self.sw_auto_unlock.get()):
+                time.sleep(0.35)
+                safe_pin = pin.replace(" ", "%s")
+                self.run_cmd(self.adb_base() + ["shell", "input", "text", safe_pin], timeout=4)
+                self.run_cmd(self.adb_base() + ["shell", "input", "keyevent", "66"], timeout=4)
+            self.set_status("Phone OS is 100% AWAKE & unlocked for full backend control!")
+
+        if blocking:
+            _do_wake()
+        else:
+            threading.Thread(target=_do_wake, daemon=True).start()
+
+    def apply_stealth_blackout_now(self, blocking=False):
+        """
+        True Stealth Blackout WITHOUT putting Android CPU to sleep!
+        1. Forces Android `svc power stayon true` so apps, touches, Wi-Fi & downloads NEVER freeze.
+        2. Saves current brightness & sets backlight to 0 (ultra-dark stealth fallback for standalone ADB buttons).
+        (When Scrcpy Mirror is launched, `--turn-screen-off --stay-awake` also shuts off OLED/LCD panel hardware!)
+        """
+        if not self.get_selected_serial():
+            return
+
+        def _blackout():
+            if self.saved_orig_brightness is None:
+                _, b_out = self.run_cmd(self.adb_base() + ["shell", "settings", "get", "system", "screen_brightness"], timeout=4)
+                _, m_out = self.run_cmd(self.adb_base() + ["shell", "settings", "get", "system", "screen_brightness_mode"], timeout=4)
+                if b_out.strip().isdigit():
+                    self.saved_orig_brightness = b_out.strip()
+                else:
+                    self.saved_orig_brightness = "120"
+                self.saved_orig_mode = m_out.strip() if m_out.strip() in ("0", "1") else "1"
+
+            # Ensure OS is awake first (never in KEYCODE_SLEEP!)
+            self.wake_and_unlock_phone(blocking=True)
+            self.run_cmd(self.adb_base() + ["shell", "svc", "power", "stayon", "true"], timeout=4)
+            self.run_cmd(self.adb_base() + ["shell", "settings", "put", "system", "screen_brightness_mode", "0"], timeout=4)
+            self.run_cmd(self.adb_base() + ["shell", "settings", "put", "system", "screen_brightness", "0"], timeout=4)
+            self.set_status("Stealth Blackout Active — Phone looks dark, Backend & Touch 100% WORKING!")
+
+        if blocking:
+            _blackout()
+        else:
+            threading.Thread(target=_blackout, daemon=True).start()
+
+    def restore_phone_display_normal(self, blocking=False):
+        if not self.get_selected_serial():
+            return
+
+        def _restore():
+            br = self.saved_orig_brightness or "130"
+            md = self.saved_orig_mode or "1"
+            self.run_cmd(self.adb_base() + ["shell", "input", "keyevent", "224"], timeout=4)
+            self.run_cmd(self.adb_base() + ["shell", "settings", "put", "system", "screen_brightness", br], timeout=4)
+            self.run_cmd(self.adb_base() + ["shell", "settings", "put", "system", "screen_brightness_mode", md], timeout=4)
+            self.run_cmd(self.adb_base() + ["shell", "svc", "power", "stayon", "false"], timeout=4)
+            self.saved_orig_brightness = None
+            self.set_status("Phone normal screen brightness restored!")
+
+        if blocking:
+            _restore()
+        else:
+            threading.Thread(target=_restore, daemon=True).start()
+
+    def launch_scrcpy(self):
         self.save_config()
         if not os.path.isfile(self.scrcpy_path):
             messagebox.showerror("Engine Missing", "Built-in scrcpy.exe was not found.")
             return
         serial = self.get_selected_serial()
         if not serial:
-            messagebox.showwarning(
-                "No Device Connected",
-                "Connect an Android phone via Saved IP, Wi-Fi Scan, or USB first.",
-            )
+            messagebox.showwarning("No Device Connected", "Connect an Android phone via Wi-Fi or USB first.")
             return
 
-        # Wake phone pipeline first if sleeping so scrcpy attaches cleanly even when screen was off
-        self.run_cmd(self.adb_base() + ["shell", "input", "keyevent", "224"], timeout=4)
+        def _launch_worker():
+            # CRITICAL FIX: Always wake Android OS & unlock BEFORE turning physical panel off!
+            # Otherwise Scrcpy mirrors a dead sleeping framebuffer where touches/backend don't respond.
+            self.set_status("Preparing active Android session (waking CPU & unlocking)...")
+            self.wake_and_unlock_phone(blocking=True)
 
-        cmd = [self.scrcpy_path, "-s", serial]
-        if self.res_var.get() != "Default (Original)":
-            cmd += ["-m", self.res_var.get()]
-        cmd += ["-b", self.bitrate_var.get()]
-        cmd += [f"--max-fps={self.fps_var.get()}"]
-        cmd += [f"--video-codec={self.codec_var.get()}"]
+            if self.sw_header_screen_off.get():
+                # Also dim backlight to 0 as a rock-solid fallback for Xiaomi/Vivo/Samsung panels
+                if self.saved_orig_brightness is None:
+                    _, b_out = self.run_cmd([self.adb_path, "-s", serial, "shell", "settings", "get", "system", "screen_brightness"], timeout=4)
+                    self.saved_orig_brightness = b_out.strip() if b_out.strip().isdigit() else "125"
+                self.run_cmd([self.adb_path, "-s", serial, "shell", "settings", "put", "system", "screen_brightness_mode", "0"], timeout=4)
+                self.run_cmd([self.adb_path, "-s", serial, "shell", "settings", "put", "system", "screen_brightness", "0"], timeout=4)
 
-        if not self.sw_audio.get():
-            cmd.append("--no-audio")
-        elif self.audio_src_var.get() == "mic":
-            cmd.append("--audio-source=mic")
+            cmd = [
+                self.scrcpy_path,
+                "-s",
+                serial,
+                f"--window-title={APP_NAME} — {serial}",
+            ]
+            if self.res_var.get() != "Default (Original)":
+                cmd += ["-m", self.res_var.get()]
+            cmd += ["-b", self.bitrate_var.get()]
+            cmd += [f"--max-fps={self.fps_var.get()}"]
+            cmd += [f"--video-codec={self.codec_var.get()}"]
 
-        if self.sw_awake.get() or force_screen_off:
-            cmd.append("--stay-awake")
-        if self.sw_screen_off.get() or force_screen_off:
-            cmd.append("--turn-screen-off")
-        if self.sw_top.get():
-            cmd.append("--always-on-top")
-        if self.sw_fullscreen.get():
-            cmd.append("--fullscreen")
-        if self.sw_borderless.get():
-            cmd.append("--window-borderless")
-        if self.sw_touches.get():
-            cmd.append("--show-touches")
-        if self.sw_readonly.get():
-            cmd.append("--no-control")
+            if not self.sw_audio.get():
+                cmd.append("--no-audio")
+            elif self.audio_src_var.get() == "mic":
+                cmd.append("--audio-source=mic")
 
-        if self.sw_record.get():
-            rec_name = f"Scrcpy_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4"
-            rec_path = os.path.join(self.recordings_dir, rec_name)
-            cmd.append(f"--record={rec_path}")
-            self.set_status(f"Mirroring + Recording to {rec_path}")
-        else:
-            mode_lbl = "Stealth Screen-OFF Mode" if (force_screen_off or self.sw_screen_off.get()) else "Live Mirroring"
-            self.set_status(f"{mode_lbl} started on {serial}")
+            if self.sw_awake.get() or self.sw_header_screen_off.get():
+                cmd.append("--stay-awake")
+            if self.sw_header_screen_off.get():
+                cmd.append("--turn-screen-off")
+            if self.sw_top.get():
+                cmd.append("--always-on-top")
+            if self.sw_fullscreen.get():
+                cmd.append("--fullscreen")
+            if self.sw_borderless.get():
+                cmd.append("--window-borderless")
+            if self.sw_touches.get():
+                cmd.append("--show-touches")
+            if self.sw_readonly.get():
+                cmd.append("--no-control")
 
-        env = os.environ.copy()
-        env["ADB"] = self.adb_path
-        try:
-            subprocess.Popen(
-                cmd,
-                cwd=self.engine_dir,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                creationflags=NO_WINDOW,
-            )
-        except Exception as e:
-            messagebox.showerror("Scrcpy Launch Error", str(e))
+            if self.sw_record.get():
+                rec_name = f"AD_Mirror_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4"
+                rec_path = os.path.join(self.recordings_dir, rec_name)
+                cmd.append(f"--record={rec_path}")
+                self.set_status(f"Mirroring + Recording to {rec_path}")
+            else:
+                lbl = " [Stealth Screen-OFF Active — Backend 100% Running!]" if self.sw_header_screen_off.get() else ""
+                self.set_status(f"Mirroring active on {serial}{lbl}")
 
-    # ---------------- VIRTUAL CONTROLS, WAKE/UNLOCK, SCROLL & CLIPBOARD ----------------
-    def handle_hw_button(self, action):
-        if action == "SCREENSHOT":
-            self.capture_screenshot_to_pc()
-        elif action == "INSTALL_APK":
-            self.install_apk_to_phone()
-        elif action == "EXPAND_SETTINGS":
-            threading.Thread(
-                target=lambda: self.run_cmd(
-                    self.adb_base() + ["shell", "cmd", "statusbar", "expand-settings"]
-                ),
-                daemon=True,
-            ).start()
-        else:
-            self.send_keyevent(action)
+            env = os.environ.copy()
+            env["ADB"] = self.adb_path
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=self.engine_dir,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    creationflags=NO_WINDOW,
+                )
+                # Wait in background thread and auto-restore brightness when user closes Scrcpy window!
+                proc.wait()
+                if self.sw_header_screen_off.get() and self.alive:
+                    self.restore_phone_display_normal(blocking=True)
+            except Exception as exc:
+                self.after(0, lambda: messagebox.showerror("Launch Error", str(exc)))
 
+        threading.Thread(target=_launch_worker, daemon=True).start()
+
+    # =========================================================================
+    # SCROLL, INPUT, SCREENSHOT & ZARCHIVER OPERATIONS
+    # =========================================================================
     def send_keyevent(self, keycode):
         if not self.get_selected_serial():
             return
         threading.Thread(
-            target=lambda: self.run_cmd(
-                self.adb_base() + ["shell", "input", "keyevent", keycode]
-            ),
+            target=lambda: self.run_cmd(self.adb_base() + ["shell", "input", "keyevent", keycode]),
             daemon=True,
         ).start()
 
-    def swipe_phone(self, x1, y1, x2, y2, duration_ms=240):
+    def swipe_screen(self, direction):
+        if not self.get_selected_serial():
+            return
+
+        def worker():
+            # Ensure CPU isn't dozing so background swipes always work even with screen blacked out!
+            if self.sw_header_screen_off.get():
+                self.run_cmd(self.adb_base() + ["shell", "svc", "power", "stayon", "true"], timeout=3)
+            w, h = self.get_phone_resolution()
+            cx, cy = w // 2, h // 2
+            if direction == "down_page":
+                coords = (cx, int(h * 0.76), cx, int(h * 0.24), "210")
+            elif direction == "up_page":
+                coords = (cx, int(h * 0.25), cx, int(h * 0.77), "210")
+            elif direction == "left":
+                coords = (int(w * 0.82), cy, int(w * 0.18), cy, "190")
+            else:
+                coords = (int(w * 0.18), cy, int(w * 0.82), cy, "190")
+            self.run_cmd(self.adb_base() + ["shell", "input", "swipe"] + [str(v) for v in coords], timeout=4)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def tap_center_screen(self):
         if not self.get_selected_serial():
             return
         threading.Thread(
-            target=lambda: self.run_cmd(
-                self.adb_base()
-                + ["shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(duration_ms)]
+            target=lambda: (
+                w_h := self.get_phone_resolution(),
+                self.run_cmd(self.adb_base() + ["shell", "input", "tap", str(w_h[0] // 2), str(w_h[1] // 2)], timeout=4),
             ),
             daemon=True,
         ).start()
 
-    def wake_and_unlock_phone(self):
-        if not self.get_selected_serial():
-            messagebox.showwarning("No Device", "Connect your phone first.")
+    def toggle_auto_scroll(self, val):
+        if self.auto_scroll_job:
+            self.after_cancel(self.auto_scroll_job)
+            self.auto_scroll_job = None
+        if val == "Off":
+            self.set_status("Auto-Scroll Off.")
             return
-        pin = self.pin_entry.get().strip()
-        self.save_config()
+        sec = int(re.search(r"(\d+)", val).group(1))
+        self.set_status(f"Hands-Free Auto-Scroll active ({val}).")
 
-        def worker():
-            self.set_status("Waking phone & unlocking screen...")
-            self.run_cmd(self.adb_base() + ["shell", "input", "keyevent", "224"])
-            time.sleep(0.35)
-            self.run_cmd(self.adb_base() + ["shell", "wm", "dismiss-keyguard"])
-            self.run_cmd(self.adb_base() + ["shell", "input", "swipe", "540", "1650", "540", "420", "220"])
-            if pin:
-                time.sleep(0.35)
-                safe_pin = pin.replace(" ", "%s")
-                self.run_cmd(self.adb_base() + ["shell", "input", "text", safe_pin])
-                self.run_cmd(self.adb_base() + ["shell", "input", "keyevent", "66"])
-            self.set_status("Phone awake and ready for control!")
+        def _loop():
+            if self.autoscroll_var.get() == val and self.alive:
+                self.swipe_screen("down_page")
+                self.auto_scroll_job = self.after(sec * 1000, _loop)
 
-        threading.Thread(target=worker, daemon=True).start()
+        self.auto_scroll_job = self.after(sec * 1000, _loop)
 
     def inject_text(self, press_enter=False):
         txt = self.inject_entry.get()
@@ -2024,24 +3057,27 @@ class ScrcpyForWindowsApp(ctk.CTk):
             self.run_cmd(self.adb_base() + ["shell", "input", "text", safe_txt])
             if press_enter:
                 self.run_cmd(self.adb_base() + ["shell", "input", "keyevent", "66"])
-            self.set_status("Text sent to phone.")
+            self.set_status("Text sent to phone!")
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def open_url_on_phone(self):
-        url = self.inject_entry.get().strip()
-        if not url or not self.get_selected_serial():
+    def push_pc_text_clipboard_to_phone(self):
+        if not self.get_selected_serial():
             return
-        if not url.startswith(("http://", "https://")):
-            url = "https://" + url
+        try:
+            clip_txt = self.clipboard_get()
+        except Exception:
+            clip_txt = self.inject_entry.get()
+        if not clip_txt:
+            return
 
         def worker():
-            self.run_cmd(self.adb_base() + ["shell", "input", "keyevent", "224"])
-            self.run_cmd(
-                self.adb_base()
-                + ["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url]
-            )
-            self.set_status(f"Opened link on phone: {url}")
+            quoted = shlex.quote(clip_txt)
+            self.run_cmd(self.adb_base() + ["shell", f"cmd clipboard set-text {quoted}"], timeout=5)
+            ok_p, _ = self.run_cmd(self.adb_base() + ["shell", "input", "keyevent", "279"], timeout=4)
+            if not ok_p:
+                self.run_cmd(self.adb_base() + ["shell", "input", "text", clip_txt.replace(" ", "%s")], timeout=6)
+            self.set_status("PC clipboard pasted onto phone!")
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -2050,9 +3086,9 @@ class ScrcpyForWindowsApp(ctk.CTk):
             return
 
         def worker():
-            _, out = self.run_cmd(self.adb_base() + ["shell", "cmd", "clipboard", "get-primary-clip"])
+            _, out = self.run_cmd(self.adb_base() + ["shell", "cmd", "clipboard", "get-primary-clip"], timeout=5)
             cleaned = out.strip()
-            if cleaned and "Error" not in cleaned and "unknown command" not in cleaned.lower():
+            if cleaned and "not found" not in cleaned.lower() and "exception" not in cleaned.lower():
                 self.after(
                     0,
                     lambda: (
@@ -2060,60 +3096,47 @@ class ScrcpyForWindowsApp(ctk.CTk):
                         self.clipboard_append(cleaned),
                         self.inject_entry.delete(0, "end"),
                         self.inject_entry.insert(0, cleaned),
+                        self.set_status("Copied phone clipboard text to PC!"),
                     ),
                 )
-                self.set_status("Copied phone clipboard to PC!")
             else:
-                self.set_status("Tip: Inside Scrcpy mirror window, Ctrl+C automatically syncs phone clipboard to PC.")
+                self.set_status("Tip: Pressing Ctrl+C inside the Mirror window copies phone text directly to PC!")
 
         threading.Thread(target=worker, daemon=True).start()
 
     def capture_screenshot_to_pc(self):
         if not self.get_selected_serial():
-            messagebox.showwarning("No Device", "Connect a phone first.")
             return
-        pics_dir = os.path.join(os.path.expanduser("~"), "Pictures", "ScrcpyScreenshots")
+        pics_dir = os.path.join(os.path.expanduser("~"), "Pictures", "ADScreenshots")
         os.makedirs(pics_dir, exist_ok=True)
-        out_file = os.path.join(
-            pics_dir, f"Screenshot_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
-        )
+        out_file = os.path.join(pics_dir, f"Shot_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
 
         def worker():
             self.set_status("Capturing phone screenshot...")
-            remote_tmp = "/sdcard/__scrcpy_shot_tmp.png"
+            remote_tmp = "/sdcard/__ad_shot_tmp.png"
             ok1, _ = self.run_cmd(self.adb_base() + ["shell", "screencap", "-p", remote_tmp])
             ok2, _ = self.run_cmd(self.adb_base() + ["pull", remote_tmp, out_file])
             self.run_cmd(self.adb_base() + ["shell", "rm", "-f", remote_tmp])
             if ok1 and ok2 and os.path.isfile(out_file):
                 self.set_status(f"Screenshot saved: {out_file}")
-                if hasattr(os, "startfile"):
-                    os.startfile(out_file)
-            else:
-                self.set_status("Failed to capture screenshot.")
+                self.after(0, lambda: self.show_local_file_preview(out_file, os.path.basename(out_file)))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def install_apk_to_phone(self, apk_override=None):
+    def install_apk_to_phone(self):
         if not self.get_selected_serial():
-            messagebox.showwarning("No Device", "Connect a phone first.")
             return
-        apk_path = apk_override or filedialog.askopenfilename(
-            title="Select APK File to Install",
-            filetypes=[("Android APK", "*.apk"), ("All Files", "*.*")],
-        )
+        apk_path = filedialog.askopenfilename(title="Select APK", filetypes=[("Android APK", "*.apk"), ("All", "*.*")])
         if not apk_path:
             return
-
-        def worker():
-            self.set_status(f"Installing {os.path.basename(apk_path)} on phone...")
-            ok, out = self.run_cmd(
-                self.adb_base() + ["install", "-r", apk_path], timeout=240
-            )
-            self.set_status(
-                f"APK Install: {out.splitlines()[-1] if out else ('Success' if ok else 'Failed')}"
-            )
-
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(
+            target=lambda: (
+                self.set_status(f"Installing {os.path.basename(apk_path)}..."),
+                res := self.run_cmd(self.adb_base() + ["install", "-r", apk_path], timeout=180),
+                self.set_status(f"APK Install: {res[1].splitlines()[-1] if res[1] else ('Success' if res[0] else 'Failed')}"),
+            ),
+            daemon=True,
+        ).start()
 
     def open_floating_remote(self):
         if self.floating_remote is None or not self.floating_remote.winfo_exists():
@@ -2121,109 +3144,61 @@ class ScrcpyForWindowsApp(ctk.CTk):
         else:
             self.floating_remote.focus()
 
-    # ---------------- ZARCHIVER DUAL-PANE + LIVE PREVIEW + WINDOWS CLIPBOARD ----------------
-    def browse_pc_dir(self):
-        chosen = filedialog.askdirectory(initialdir=self.current_pc_dir)
-        if chosen:
-            self.load_pc_dir(chosen)
+    # --- ZARCHIVER FILE MANAGER ---
+    def jump_pc_dir(self, path):
+        path = os.path.abspath(path.strip())
+        if os.path.isdir(path):
+            self.current_pc_dir = path
+            self.pc_path_entry.delete(0, "end")
+            self.pc_path_entry.insert(0, path)
+            self.refresh_pc_files()
 
-    def load_pc_dir(self, path):
-        path = os.path.abspath(path)
-        if not os.path.isdir(path):
-            return
-        self.current_pc_dir = path
-        self.pc_path_entry.delete(0, "end")
-        self.pc_path_entry.insert(0, path)
+    def go_up_pc_dir(self):
+        parent = os.path.dirname(self.current_pc_dir.rstrip("\\/"))
+        if parent and os.path.isdir(parent):
+            self.jump_pc_dir(parent)
 
-        for iid in self.pc_tree.get_children():
-            self.pc_tree.delete(iid)
-        self.pc_entries = []
-
-        parent = os.path.dirname(path.rstrip("\\/"))
-        if parent and parent != path:
-            self.pc_tree.insert("", "end", iid="__UP__", text="  .. (Up Folder)", image=self.z_icons["up"], values=("",))
-
+    def refresh_pc_files(self):
+        self.pc_tree.delete(*self.pc_tree.get_children())
+        self.pc_entries_cache = []
         try:
-            names = os.listdir(path)
-        except Exception:
-            names = []
-
-        dirs, files = [], []
-        for n in names:
-            full = os.path.join(path, n)
-            is_d = os.path.isdir(full)
-            if is_d:
-                dirs.append((n, full))
-            else:
-                try:
-                    sz = human_size(os.path.getsize(full))
-                except Exception:
-                    sz = ""
-                files.append((n, full, sz))
-
-        dirs.sort(key=lambda x: x[0].lower())
-        files.sort(key=lambda x: x[0].lower())
-
-        for idx, (n, full) in enumerate(dirs):
-            iid = f"d_{idx}"
-            self.pc_entries.append({"iid": iid, "name": n, "path": full, "is_dir": True})
-            self.pc_tree.insert("", "end", iid=iid, text=f"  {n}", image=self.z_icons["folder"], values=("Folder",))
-
-        for idx, (n, full, sz) in enumerate(files):
-            iid = f"f_{idx}"
-            icon_key, _ = classify_file(n, False)
-            self.pc_entries.append({"iid": iid, "name": n, "path": full, "is_dir": False})
-            self.pc_tree.insert("", "end", iid=iid, text=f"  {n}", image=self.z_icons[icon_key], values=(sz,))
+            items = []
+            for entry in os.scandir(self.current_pc_dir):
+                if entry.name.startswith("."):
+                    continue
+                is_dir = entry.is_dir()
+                sz = entry.stat().st_size if not is_dir else 0
+                items.append({"name": entry.name, "path": entry.path, "is_dir": is_dir, "size": sz})
+            items.sort(key=lambda x: (not x["is_dir"], x["name"].lower()))
+            self.pc_entries_cache = items
+            for idx, it in enumerate(items):
+                icon = file_icon_for(it["name"], it["is_dir"])
+                sz_txt = "<DIR>" if it["is_dir"] else format_size(it["size"])
+                self.pc_tree.insert("", "end", iid=str(idx), values=(f"{icon} {it['name']}", sz_txt))
+        except Exception as e:
+            self.set_status(f"PC folder error: {e}")
 
     def on_pc_double_click(self, _event):
         sel = self.pc_tree.selection()
         if not sel:
             return
-        iid = sel[0]
-        if iid == "__UP__":
-            self.load_pc_dir(os.path.dirname(self.current_pc_dir.rstrip("\\/")))
-            return
-        item = next((x for x in self.pc_entries if x["iid"] == iid), None)
-        if not item:
-            return
+        item = self.pc_entries_cache[int(sel[0])]
         if item["is_dir"]:
-            self.load_pc_dir(item["path"])
+            self.jump_pc_dir(item["path"])
         elif hasattr(os, "startfile"):
             os.startfile(item["path"])
+
+    def on_pc_select(self, _event):
+        sel = self.pc_tree.selection()
+        if sel:
+            item = self.pc_entries_cache[int(sel[0])]
+            if not item["is_dir"]:
+                self.show_local_file_preview(item["path"], item["name"])
 
     def jump_to_remote_path(self, path):
         self.path_entry.delete(0, "end")
         self.path_entry.insert(0, path)
         self.list_remote_files()
-
-    def parse_ls_output(self, raw_text):
-        """Parses Android `ls -la` output cleanly into ZArchiver structured entries."""
-        entries = []
-        for line in raw_text.splitlines():
-            line = line.strip()
-            if not line or line.startswith("total "):
-                continue
-            # Typical toybox ls -la: drwxrwx--x 4 root sdcard_rw 3488 2026-11-25 01:51 Download
-            m = re.match(
-                r"^([dlcbsp-][rwxstST-]{9})\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(.+)$",
-                line,
-            )
-            if m:
-                perms, size_str, dt_str, name = m.groups()
-                if " -> " in name and perms.startswith("l"):
-                    name = name.split(" -> ", 1)[0]
-                if name in (".", ".."):
-                    continue
-                is_dir = perms.startswith("d") or perms.startswith("l")
-                entries.append(
-                    {
-                        "name": name.rstrip("/"),
-                        "is_dir": is_dir,
-                        "size": "" if is_dir else human_size(size_str),
-                        "date": dt_str,
-                    }
-                )
-        return entries
 
     def list_remote_files(self):
         if not self.get_selected_serial():
@@ -2234,411 +3209,317 @@ class ScrcpyForWindowsApp(ctk.CTk):
         self.current_remote_dir = path
 
         def worker():
-            ok, out = self.run_cmd(self.adb_base() + ["shell", "ls", "-la", f'"{path}"'])
-            parsed = self.parse_ls_output(out)
-            if not parsed and ok:
-                # Fallback to ls -1p if custom ROM formats ls -la differently
-                _, out2 = self.run_cmd(self.adb_base() + ["shell", "ls", "-1p", f'"{path}"'])
-                for ln in out2.splitlines():
-                    ln = ln.strip()
-                    if ln and not ln.startswith("ls:"):
-                        is_d = ln.endswith("/")
-                        parsed.append(
-                            {"name": ln.rstrip("/"), "is_dir": is_d, "size": "", "date": ""}
-                        )
-
-            parsed.sort(key=lambda x: (not x["is_dir"], x["name"].lower()))
-            self.remote_entries = parsed
-            self.after(0, self.render_phone_tree)
+            quoted = shlex.quote(path)
+            ok, out = self.run_cmd(self.adb_base() + ["shell", f"ls -la {quoted}"], timeout=15)
+            entries = parse_android_ls(out) if ok else []
+            if not entries:
+                _, out2 = self.run_cmd(self.adb_base() + ["shell", f"ls -1pA {quoted}"], timeout=12)
+                for line in out2.splitlines():
+                    nm = line.strip()
+                    if not nm or "No such file" in nm or "Permission denied" in nm:
+                        continue
+                    entries.append({"name": nm.rstrip("/"), "is_dir": nm.endswith("/"), "size": 0, "date": ""})
+                entries.sort(key=lambda x: (not x["is_dir"], x["name"].lower()))
+            self.remote_entries_cache = entries
+            self.after(0, self.populate_phone_tree)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def render_phone_tree(self):
-        for iid in self.phone_tree.get_children():
-            self.phone_tree.delete(iid)
-
-        query = self.file_search_var.get().strip().lower()
-        if self.current_remote_dir != "/":
-            self.phone_tree.insert(
-                "",
-                "end",
-                iid="__UP__",
-                text="  .. (Parent Folder)",
-                image=self.z_icons["up"],
-                values=("Up", "", ""),
-            )
-
-        shown = 0
-        for idx, item in enumerate(self.remote_entries):
-            if query and query not in item["name"].lower():
+    def populate_phone_tree(self):
+        self.phone_tree.delete(*self.phone_tree.get_children())
+        q = self.search_var.get().strip().lower()
+        for idx, it in enumerate(self.remote_entries_cache):
+            if q and q not in it["name"].lower():
                 continue
-            icon_key, cat = classify_file(item["name"], item["is_dir"])
-            iid = f"r_{idx}"
-            self.phone_tree.insert(
-                "",
-                "end",
-                iid=iid,
-                text=f"  {item['name']}",
-                image=self.z_icons[icon_key],
-                values=(cat, item["size"], item["date"]),
-            )
-            shown += 1
+            icon = file_icon_for(it["name"], it["is_dir"])
+            sz_txt = "<Folder>" if it["is_dir"] else format_size(it["size"])
+            self.phone_tree.insert("", "end", iid=str(idx), values=(f"{icon} {it['name']}", sz_txt, it["date"]))
 
-        self.set_status(f"Phone {self.current_remote_dir} — {shown} item(s)")
-
-    def get_selected_phone_items(self):
-        items = []
-        for iid in self.phone_tree.selection():
-            if iid == "__UP__" or not iid.startswith("r_"):
-                continue
-            idx = int(iid.split("_", 1)[1])
-            if 0 <= idx < len(self.remote_entries):
-                entry = dict(self.remote_entries[idx])
-                entry["remote_path"] = self.current_remote_dir + entry["name"]
-                items.append(entry)
-        return items
-
-    def show_phone_context_menu(self, event):
-        row_id = self.phone_tree.identify_row(event.y)
-        if row_id:
-            if row_id not in self.phone_tree.selection():
-                self.phone_tree.selection_set(row_id)
-            self.phone_menu.tk_popup(event.x_root, event.y_root)
+    def get_selected_remote_items(self):
+        return [
+            self.remote_entries_cache[int(iid)]
+            for iid in self.phone_tree.selection()
+            if int(iid) < len(self.remote_entries_cache)
+        ]
 
     def on_phone_double_click(self, _event):
-        sel = self.phone_tree.selection()
-        if not sel:
-            return
-        if sel[0] == "__UP__":
-            self.go_up_folder()
-            return
-        items = self.get_selected_phone_items()
+        items = self.get_selected_remote_items()
         if not items:
             return
-        first = items[0]
-        if first["is_dir"]:
-            self.jump_to_remote_path(first["remote_path"] + "/")
+        if items[0]["is_dir"]:
+            self.jump_to_remote_path(self.current_remote_dir + items[0]["name"] + "/")
         else:
             self.open_selected_phone_file_on_pc()
 
-    def on_phone_select_preview(self, _event):
-        items = self.get_selected_phone_items()
+    def on_phone_select(self, _event):
+        items = self.get_selected_remote_items()
         if not items:
             return
-        target = items[0]
-        ext = os.path.splitext(target["name"])[1].lower()
-        info_txt = f"{target['name']}\n{target['size']}  {target['date']}".strip()
-        self.preview_info_label.configure(text=info_txt)
-
-        if target["is_dir"] or ext not in IMAGE_EXTS:
-            icon_label = "Folder" if target["is_dir"] else f"{ext.upper()} File\nDouble-click to open on PC"
-            self.preview_img_label.configure(image=None, text=icon_label)
+        it = items[0]
+        if it["is_dir"]:
+            self.current_preview_local_path = None
+            self.preview_box.configure(image="", text=f"📁\n{it['name']}\nFolder")
+            self.preview_meta_lbl.configure(text=f"Folder: {it['name']}")
             return
+        ext = os.path.splitext(it["name"])[1].lower()
+        remote_full = self.current_remote_dir + it["name"]
+        if ext in IMAGE_EXTS:
+            safe_cache = re.sub(r"[^a-zA-Z0-9._-]", "_", f"{it['date']}_{it['size']}_{it['name']}")
+            local_cache = os.path.join(self.preview_cache_dir, safe_cache)
 
-        # Live pull image preview in background!
-        remote_p = target["remote_path"]
-        safe_local = os.path.join(
-            get_cache_dir(), f"prev_{ abs(hash(remote_p)) }{ext}"
-        )
+            def _pull():
+                if not os.path.isfile(local_cache):
+                    self.run_cmd(self.adb_base() + ["pull", remote_full, local_cache], timeout=25)
+                if os.path.isfile(local_cache):
+                    self.after(0, lambda: self.show_local_file_preview(local_cache, it["name"]))
 
-        def worker():
-            if not os.path.isfile(safe_local):
-                self.run_cmd(self.adb_base() + ["pull", remote_p, safe_local], timeout=25)
-            if not os.path.isfile(safe_local):
-                return
+            threading.Thread(target=_pull, daemon=True).start()
+        else:
+            self.current_preview_local_path = None
+            icon = file_icon_for(it["name"], False)
+            self.preview_box.configure(image="", text=f"{icon}\n{it['name']}\n({format_size(it['size'])})")
+            self.preview_meta_lbl.configure(text=f"{it['name']} • {format_size(it['size'])}")
+
+    def show_local_file_preview(self, local_path, display_name):
+        self.current_preview_local_path = local_path
+        ext = os.path.splitext(local_path)[1].lower()
+        sz_str = format_size(os.path.getsize(local_path)) if os.path.isfile(local_path) else ""
+        if ext in IMAGE_EXTS and os.path.isfile(local_path):
             try:
-                pil_im = Image.open(safe_local)
-                orig_w, orig_h = pil_im.size
-                pil_im.thumbnail((196, 212))
-                ctk_im = ctk.CTkImage(
-                    light_image=pil_im, dark_image=pil_im, size=pil_im.size
-                )
-
-                def show_prev():
-                    self.preview_ctk_img = ctk_im
-                    self.last_preview_local = safe_local
-                    self.preview_img_label.configure(image=ctk_im, text="")
-                    self.preview_info_label.configure(
-                        text=f"{target['name']}\n{orig_w}×{orig_h} px • {target['size']}"
-                    )
-
-                self.after(0, show_prev)
+                pil_img = Image.open(local_path)
+                orig_w, orig_h = pil_img.size
+                pil_copy = pil_img.copy()
+                pil_copy.thumbnail((200, 200))
+                self.preview_ctk_img = ctk.CTkImage(light_image=pil_copy, dark_image=pil_copy, size=pil_copy.size)
+                self.preview_box.configure(image=self.preview_ctk_img, text="")
+                self.preview_meta_lbl.configure(text=f"{display_name}\n{orig_w}×{orig_h} • {sz_str}")
+                return
             except Exception:
                 pass
+        icon = file_icon_for(display_name, False)
+        self.preview_box.configure(image="", text=f"{icon}\n{display_name}\n{sz_str}")
+        self.preview_meta_lbl.configure(text=f"{display_name} • {sz_str}")
 
-        threading.Thread(target=worker, daemon=True).start()
+    def open_previewed_or_selected(self):
+        if self.current_preview_local_path and os.path.isfile(self.current_preview_local_path):
+            if hasattr(os, "startfile"):
+                os.startfile(self.current_preview_local_path)
+            return
+        self.open_selected_phone_file_on_pc()
 
     def open_selected_phone_file_on_pc(self):
-        items = self.get_selected_phone_items()
-        if not items:
+        items = self.get_selected_remote_items()
+        if not items or items[0]["is_dir"] or not self.get_selected_serial():
             return
-        target = items[0]
-        if target["is_dir"]:
-            self.jump_to_remote_path(target["remote_path"] + "/")
-            return
-        local_dest = os.path.join(get_cache_dir(), target["name"])
+        it = items[0]
+        local_dst = os.path.join(self.preview_cache_dir, it["name"])
 
         def worker():
-            self.set_status(f"Opening {target['name']} on PC...")
-            ok, _ = self.run_cmd(
-                self.adb_base() + ["pull", target["remote_path"], local_dest], timeout=300
-            )
-            if ok and os.path.exists(local_dest) and hasattr(os, "startfile"):
-                os.startfile(local_dest)
-                self.set_status(f"Opened {target['name']} on PC!")
+            self.set_status(f"Opening {it['name']} on PC...")
+            self.run_cmd(self.adb_base() + ["pull", self.current_remote_dir + it["name"], local_dst], timeout=180)
+            if os.path.isfile(local_dst):
+                self.after(0, lambda: self.show_local_file_preview(local_dst, it["name"]))
+                if hasattr(os, "startfile"):
+                    os.startfile(local_dst)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def save_selected_phone_to_desktop(self):
+        items = self.get_selected_remote_items()
+        if items and self.get_selected_serial():
+            desktop = os.path.join(os.path.expanduser("~"), "Desktop")
+            os.makedirs(desktop, exist_ok=True)
+            self.pull_remote_items_to_folder(items, desktop)
 
     def go_up_folder(self):
         parts = self.current_remote_dir.rstrip("/").split("/")
         parent = "/".join(parts[:-1]) + "/" if len(parts) > 1 else "/"
         self.jump_to_remote_path(parent)
 
-    # ---- TRUE COPY & PASTE (WORKS WITH WINDOWS EXPLORER CTRL+C / CTRL+V!) ----
-    def set_windows_file_clipboard(self, local_paths):
-        if not sys.platform.startswith("win") or not local_paths:
-            return
-        quoted = ",".join("'" + p.replace("'", "''") + "'" for p in local_paths)
-        ps_cmd = f"Set-Clipboard -Path @({quoted})"
-        subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps_cmd],
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            creationflags=NO_WINDOW,
-        )
-
-    def get_windows_file_clipboard(self):
-        if not sys.platform.startswith("win"):
-            return []
-        ps_cmd = "Get-Clipboard -Format FileDropList | ForEach-Object { $_.FullName }"
-        res = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps_cmd],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            stdin=subprocess.DEVNULL,
-            creationflags=NO_WINDOW,
-        )
-        paths = [
-            ln.strip()
-            for ln in (res.stdout or "").splitlines()
-            if ln.strip() and os.path.exists(ln.strip())
-        ]
-        return paths
-
-    def copy_phone_selection_to_clipboard(self):
-        items = self.get_selected_phone_items()
-        if not items:
-            return
-        clip_stage = os.path.join(get_cache_dir(), "clipboard_out")
-        os.makedirs(clip_stage, exist_ok=True)
-
-        def worker():
-            pulled_locals = []
-            for it in items:
-                self.set_status(f"Copying {it['name']} to Windows Clipboard...")
-                dest_p = os.path.join(clip_stage, it["name"])
-                if os.path.exists(dest_p):
-                    if os.path.isdir(dest_p):
-                        shutil.rmtree(dest_p, ignore_errors=True)
-                    else:
-                        os.remove(dest_p)
-                ok, _ = self.run_cmd(
-                    self.adb_base() + ["pull", it["remote_path"], dest_p], timeout=300
-                )
-                if ok and os.path.exists(dest_p):
-                    pulled_locals.append(dest_p)
-
-            if pulled_locals:
-                self.internal_clipboard = {"source": "phone", "paths": pulled_locals}
-                self.set_windows_file_clipboard(pulled_locals)
-                self.set_status(
-                    f"Copied {len(pulled_locals)} item(s)! Press Ctrl+V anywhere on your Windows PC or Desktop to paste!"
-                )
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def copy_pc_selection_to_clipboard(self):
-        sel = self.pc_tree.selection()
-        chosen = []
-        for iid in sel:
-            it = next((x for x in self.pc_entries if x["iid"] == iid), None)
-            if it:
-                chosen.append(it["path"])
-        if chosen:
-            self.internal_clipboard = {"source": "pc", "paths": chosen}
-            self.set_windows_file_clipboard(chosen)
-            self.set_status(
-                f"Copied {len(chosen)} PC item(s) — click Phone Explorer and press Ctrl+V!"
-            )
-
-    def paste_into_phone(self):
-        if not self.get_selected_serial():
-            return
-        win_files = self.get_windows_file_clipboard()
-        if not win_files and self.internal_clipboard:
-            win_files = self.internal_clipboard.get("paths", [])
-        if not win_files:
-            # Let user pick file if clipboard is empty
-            picked = filedialog.askopenfilenames(title="Select PC file(s) to send to Phone")
-            win_files = list(picked)
-        if not win_files:
-            return
-
-        dest_dir = self.current_remote_dir
-
-        def worker():
-            for path in win_files:
-                if os.path.exists(path):
-                    self.set_status(f"Pasting {os.path.basename(path)} -> Phone {dest_dir}...")
-                    self.run_cmd(
-                        self.adb_base() + ["push", path, dest_dir], timeout=600
-                    )
-            self.set_status(f"Pasted {len(win_files)} item(s) into Phone {dest_dir}!")
-            self.list_remote_files()
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def paste_into_pc(self):
-        win_files = self.get_windows_file_clipboard()
-        if not win_files and self.internal_clipboard:
-            win_files = self.internal_clipboard.get("paths", [])
-        if not win_files:
-            return
-        for src in win_files:
-            if os.path.exists(src):
-                dst = os.path.join(self.current_pc_dir, os.path.basename(src))
-                if os.path.abspath(src) == os.path.abspath(dst):
-                    continue
-                if os.path.isdir(src):
-                    shutil.copytree(src, dst, dirs_exist_ok=True)
-                else:
-                    shutil.copy2(src, dst)
-        self.load_pc_dir(self.current_pc_dir)
-        self.set_status(f"Pasted {len(win_files)} item(s) into PC {self.current_pc_dir}!")
+    def show_phone_context_menu(self, event):
+        row = self.phone_tree.identify_row(event.y)
+        if row and row not in self.phone_tree.selection():
+            self.phone_tree.selection_set(row)
+        self.phone_ctx_menu.tk_popup(event.x_root, event.y_root)
 
     def send_selected_pc_to_phone(self):
-        sel = self.pc_tree.selection()
-        chosen = [
-            it["path"]
-            for iid in sel
-            for it in self.pc_entries
-            if it["iid"] == iid
-        ]
-        if not chosen:
-            picked = filedialog.askopenfilenames(title="Select PC file(s) to upload to Phone")
-            chosen = list(picked)
-        if not chosen or not self.get_selected_serial():
+        if not self.get_selected_serial():
             return
+        sel = self.pc_tree.selection()
+        if sel:
+            self.push_local_paths_to_phone([self.pc_entries_cache[int(i)]["path"] for i in sel])
+
+    def paste_pc_clipboard_to_phone(self):
+        if not self.get_selected_serial():
+            return
+        files = get_windows_clipboard_files()
+        if not files:
+            picked = filedialog.askopenfilenames(title="Select PC files to paste to Phone")
+            files = list(picked) if picked else []
+        if files:
+            self.push_local_paths_to_phone(files)
+
+    def push_local_paths_to_phone(self, paths):
         dest = self.current_remote_dir
+        if dest.rstrip("/") == "/sdcard/Download":
+            for p in paths:
+                self.known_phone_downloads.add(os.path.basename(p))
 
         def worker():
-            for p in chosen:
-                self.set_status(f"Sending {os.path.basename(p)} -> Phone...")
+            for idx, p in enumerate(paths, 1):
+                self.set_status(f"Sending to Phone ({idx}/{len(paths)}): {os.path.basename(p)}...")
                 self.run_cmd(self.adb_base() + ["push", p, dest], timeout=600)
-            self.set_status(f"Sent {len(chosen)} item(s) to Phone {dest}!")
+            self.set_status(f"Pasted {len(paths)} item(s) to Phone {dest}!")
             self.list_remote_files()
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def send_selected_phone_to_pc(self):
-        items = self.get_selected_phone_items()
+    def copy_selected_phone_to_pc_clipboard(self):
+        items = self.get_selected_remote_items()
         if not items or not self.get_selected_serial():
             return
-        save_dir = self.current_pc_dir
 
         def worker():
-            for it in items:
-                self.set_status(f"Downloading {it['name']} -> PC {save_dir}...")
-                self.run_cmd(
-                    self.adb_base()
-                    + ["pull", it["remote_path"], os.path.join(save_dir, it["name"])],
-                    timeout=600,
-                )
-            self.set_status(f"Saved {len(items)} item(s) to PC folder: {save_dir}")
-            self.after(0, lambda: self.load_pc_dir(save_dir))
+            pulled = []
+            for idx, it in enumerate(items, 1):
+                local_t = os.path.join(self.clipboard_stage_dir, it["name"])
+                if os.path.exists(local_t):
+                    shutil.rmtree(local_t, ignore_errors=True) if os.path.isdir(local_t) else os.remove(local_t)
+                self.set_status(f"Copying to PC Clipboard ({idx}/{len(items)}): {it['name']}...")
+                ok, _ = self.run_cmd(self.adb_base() + ["pull", self.current_remote_dir + it["name"], local_t], timeout=600)
+                if ok and os.path.exists(local_t):
+                    pulled.append(local_t)
+            if pulled and set_windows_clipboard_files(pulled):
+                self.set_status("Copied to Windows Clipboard! Press Ctrl+V on PC Desktop or any folder!")
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def extract_selected_archive_on_phone(self):
-        items = self.get_selected_phone_items()
-        if not items:
-            return
-        target = items[0]
-        name = target["name"]
-        remote_p = target["remote_path"]
-        out_folder = self.current_remote_dir + os.path.splitext(name)[0]
+    def send_selected_phone_to_pc_pane(self):
+        items = self.get_selected_remote_items()
+        if items and self.get_selected_serial():
+            self.pull_remote_items_to_folder(items, self.current_pc_dir)
 
+    def pull_remote_items_to_folder(self, items, target_pc_dir):
         def worker():
-            self.set_status(f"Extracting {name} on phone...")
-            if name.lower().endswith(".zip"):
-                cmd_str = f'mkdir -p "{out_folder}" && unzip -o "{remote_p}" -d "{out_folder}"'
-            else:
-                cmd_str = f'mkdir -p "{out_folder}" && tar -xf "{remote_p}" -C "{out_folder}"'
-            ok, out = self.run_cmd(self.adb_base() + ["shell", cmd_str], timeout=180)
-            self.set_status(f"Extracted to {out_folder}" if ok else f"Extract info: {out[:80]}")
-            self.list_remote_files()
+            for idx, it in enumerate(items, 1):
+                self.set_status(f"Saving to PC ({idx}/{len(items)}): {it['name']}...")
+                self.run_cmd(self.adb_base() + ["pull", self.current_remote_dir + it["name"], target_pc_dir], timeout=600)
+            self.set_status(f"Saved {len(items)} item(s) to PC: {target_pc_dir}")
+            self.after(0, self.refresh_pc_files)
 
         threading.Thread(target=worker, daemon=True).start()
 
     def create_remote_folder(self):
         if not self.get_selected_serial():
             return
-        folder_name = simpledialog.askstring("New Folder", "Enter new folder name:")
-        if not folder_name:
-            return
-        target = self.current_remote_dir + folder_name.strip("/")
-        threading.Thread(
-            target=lambda: (
-                self.run_cmd(self.adb_base() + ["shell", f'mkdir -p "{target}"']),
-                self.list_remote_files(),
-            ),
-            daemon=True,
-        ).start()
+        nm = simpledialog.askstring("New Folder", "Enter folder name:")
+        if nm:
+            target = shlex.quote(self.current_remote_dir + nm.strip("/"))
+            threading.Thread(
+                target=lambda: (self.run_cmd(self.adb_base() + ["shell", f"mkdir -p {target}"]), self.list_remote_files()),
+                daemon=True,
+            ).start()
 
-    def rename_selected_phone_item(self):
-        items = self.get_selected_phone_items()
-        if not items:
+    def rename_selected_remote(self):
+        items = self.get_selected_remote_items()
+        if not items or not self.get_selected_serial():
             return
-        old = items[0]
-        new_name = simpledialog.askstring(
-            "Rename", "Enter new name:", initialvalue=old["name"]
-        )
-        if not new_name or new_name == old["name"]:
-            return
-        new_remote = self.current_remote_dir + new_name.strip("/")
-        threading.Thread(
-            target=lambda: (
-                self.run_cmd(
-                    self.adb_base() + ["shell", f'mv "{old["remote_path"]}" "{new_remote}"']
-                ),
-                self.list_remote_files(),
-            ),
-            daemon=True,
-        ).start()
+        old = items[0]["name"]
+        new = simpledialog.askstring("Rename", "New name:", initialvalue=old)
+        if new and new != old:
+            s, d = shlex.quote(self.current_remote_dir + old), shlex.quote(self.current_remote_dir + new)
+            threading.Thread(
+                target=lambda: (self.run_cmd(self.adb_base() + ["shell", f"mv {s} {d}"]), self.list_remote_files()),
+                daemon=True,
+            ).start()
 
-    def delete_selected_phone_item(self):
-        items = self.get_selected_phone_items()
-        if not items:
+    def delete_selected_remote(self):
+        items = self.get_selected_remote_items()
+        if not items or not self.get_selected_serial():
             return
-        names = ", ".join(x["name"] for x in items[:3])
-        if not messagebox.askyesno(
-            "Confirm Delete", f"Delete {len(items)} item(s) from Phone?\n({names})"
-        ):
+        if messagebox.askyesno("Confirm Delete", f"Delete {len(items)} selected item(s) from phone?"):
+            def worker():
+                for it in items:
+                    self.run_cmd(self.adb_base() + ["shell", f"rm -rf {shlex.quote(self.current_remote_dir + it['name'])}"])
+                self.list_remote_files()
+            threading.Thread(target=worker, daemon=True).start()
+
+    def extract_selected_zip(self):
+        items = self.get_selected_remote_items()
+        if not items or not items[0]["name"].lower().endswith(".zip"):
+            messagebox.showinfo("Select ZIP", "Select a .zip archive on the phone first.")
             return
+        it = items[0]
+        r_zip = self.current_remote_dir + it["name"]
+        out_f = self.current_remote_dir + os.path.splitext(it["name"])[0] + "/"
 
         def worker():
-            for it in items:
-                self.run_cmd(
-                    self.adb_base() + ["shell", f'rm -rf "{it["remote_path"]}"']
-                )
-            self.set_status(f"Deleted {len(items)} item(s) from phone.")
+            self.set_status(f"Extracting {it['name']}...")
+            ok, out = self.run_cmd(
+                self.adb_base() + ["shell", f"mkdir -p {shlex.quote(out_f)} && unzip -o {shlex.quote(r_zip)} -d {shlex.quote(out_f)}"],
+                timeout=180,
+            )
+            if not ok or "not found" in out.lower():
+                tmp_z = os.path.join(self.preview_cache_dir, "__tmp.zip")
+                tmp_d = os.path.join(self.preview_cache_dir, "__tmp_ext")
+                shutil.rmtree(tmp_d, ignore_errors=True)
+                self.run_cmd(self.adb_base() + ["pull", r_zip, tmp_z], timeout=180)
+                if os.path.isfile(tmp_z):
+                    with zipfile.ZipFile(tmp_z, "r") as zf:
+                        zf.extractall(tmp_d)
+                    self.run_cmd(self.adb_base() + ["push", tmp_d, out_f], timeout=300)
+                    shutil.rmtree(tmp_d, ignore_errors=True)
+                    os.remove(tmp_z)
+            self.set_status(f"Extracted to {out_f}")
             self.list_remote_files()
 
         threading.Thread(target=worker, daemon=True).start()
 
-    # ---------------- TERMINAL ACTIONS ----------------
+    def compress_selected_to_zip(self):
+        items = self.get_selected_remote_items()
+        if not items or not self.get_selected_serial():
+            return
+        z_name = simpledialog.askstring("Make ZIP", "ZIP file name:", initialvalue=f"{items[0]['name']}.zip")
+        if not z_name:
+            return
+        if not z_name.lower().endswith(".zip"):
+            z_name += ".zip"
+
+        def worker():
+            self.set_status(f"Creating {z_name}...")
+            stage = os.path.join(self.preview_cache_dir, "__zstage")
+            shutil.rmtree(stage, ignore_errors=True)
+            os.makedirs(stage, exist_ok=True)
+            loc_z = os.path.join(self.preview_cache_dir, z_name)
+            for it in items:
+                self.run_cmd(self.adb_base() + ["pull", self.current_remote_dir + it["name"], os.path.join(stage, it["name"])], timeout=300)
+            with zipfile.ZipFile(loc_z, "w", zipfile.ZIP_DEFLATED) as zf:
+                for r, _, fs in os.walk(stage):
+                    for fn in fs:
+                        ap = os.path.join(r, fn)
+                        zf.write(ap, os.path.relpath(ap, stage))
+            self.run_cmd(self.adb_base() + ["push", loc_z, self.current_remote_dir + z_name], timeout=300)
+            shutil.rmtree(stage, ignore_errors=True)
+            if os.path.isfile(loc_z):
+                os.remove(loc_z)
+            self.set_status(f"Created {z_name} on phone!")
+            self.list_remote_files()
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def install_remote_apk(self):
+        items = self.get_selected_remote_items()
+        if items and items[0]["name"].lower().endswith(".apk"):
+            r_apk = self.current_remote_dir + items[0]["name"]
+            threading.Thread(
+                target=lambda: (
+                    self.set_status(f"Installing {items[0]['name']}..."),
+                    res := self.run_cmd(self.adb_base() + ["shell", "pm", "install", "-r", shlex.quote(r_apk)], timeout=180),
+                    self.set_status(f"Install: {res[1] or ('Success' if res[0] else 'Failed')}"),
+                ),
+                daemon=True,
+            ).start()
+
     def execute_shell_preset(self, cmd_text):
         self.term_entry.delete(0, "end")
         self.term_entry.insert(0, cmd_text)
@@ -2649,20 +3530,15 @@ class ScrcpyForWindowsApp(ctk.CTk):
         if not cmd_text:
             return
         self.term_entry.delete(0, "end")
-
-        def worker():
-            _, out = self.run_cmd(self.adb_base() + ["shell", cmd_text], timeout=30)
-            self.after(
-                0,
-                lambda: (
-                    self.term_output.insert("end", f"$ {cmd_text}\n{out}\n\n"),
-                    self.term_output.see("end"),
-                ),
-            )
-
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(
+            target=lambda: (
+                res := self.run_cmd(self.adb_base() + ["shell", cmd_text], timeout=30),
+                self.after(0, lambda: (self.term_output.insert("end", f"$ {cmd_text}\n{res[1]}\n\n"), self.term_output.see("end"))),
+            ),
+            daemon=True,
+        ).start()
 
 
 if __name__ == "__main__":
-    app = ScrcpyForWindowsApp()
+    app = ADWirelessStudioApp()
     app.mainloop()
