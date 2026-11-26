@@ -1,0 +1,131 @@
+name: Build & Publish Windows EXE + Installer
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download & Bundle Official scrcpy-win64 Engine
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "scrcpy_engine" | Out-Null
+
+          $downloadUrl = ""
+          try {
+            $headers = @{
+              "User-Agent" = "ScrcpyForWindowsBuilder"
+              "Authorization" = "Bearer $env:GH_TOKEN"
+            }
+            $release = Invoke-RestMethod -Uri "https://api.github.com/repos/Genymobile/scrcpy/releases/latest" -Headers $headers
+            $asset = $release.assets | Where-Object { $_.name -match "^scrcpy-win64-.*\.zip$" } | Select-Object -First 1
+            if ($asset) {
+              $downloadUrl = $asset.browser_download_url
+            }
+          } catch {
+            Write-Host "GitHub API lookup fallback triggered."
+          }
+
+          if (-not $downloadUrl) {
+            $downloadUrl = "https://github.com/Genymobile/scrcpy/releases/download/v3.1/scrcpy-win64-v3.1.zip"
+          }
+
+          Write-Host "Downloading scrcpy engine from: $downloadUrl"
+          Invoke-WebRequest -Uri $downloadUrl -OutFile "scrcpy_win64.zip"
+          Expand-Archive -Path "scrcpy_win64.zip" -DestinationPath "scrcpy_extracted" -Force
+
+          $scrcpyExe = Get-ChildItem -Path "scrcpy_extracted" -Filter "scrcpy.exe" -Recurse | Select-Object -First 1
+          if (-not $scrcpyExe) {
+            throw "scrcpy.exe not found inside archive!"
+          }
+
+          Copy-Item -Path (Join-Path $scrcpyExe.Directory.FullName "*") -Destination "scrcpy_engine" -Recurse -Force
+          if (-not (Test-Path "scrcpy_engine\adb.exe")) {
+            throw "adb.exe missing in scrcpy_engine!"
+          }
+          Write-Host "Bundled scrcpy.exe and adb.exe successfully!"
+
+      - name: Install Python Dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Compile App Bundle & Standalone Portable EXE
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "release_out" | Out-Null
+
+          pyinstaller --noconfirm --clean --onedir --windowed `
+            --name "ScrcpyForWindows" `
+            --icon "assets/app.ico" `
+            --add-data "assets;assets" `
+            --add-data "scrcpy_engine;scrcpy_engine" `
+            --collect-all customtkinter `
+            app.py
+
+          pyinstaller --noconfirm --clean --onefile --windowed `
+            --distpath "release_out" `
+            --name "ScrcpyForWindows-Portable" `
+            --icon "assets/app.ico" `
+            --add-data "assets;assets" `
+            --add-data "scrcpy_engine;scrcpy_engine" `
+            --collect-all customtkinter `
+            app.py
+
+      - name: Build Windows Installer (ScrcpyForWindows-Setup.exe)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "installer\setup.iss"
+          Get-ChildItem "release_out"
+
+      - name: Save EXE Files to Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScrcpyForWindows-EXE-Bundle
+          path: |
+            release_out/ScrcpyForWindows-Setup.exe
+            release_out/ScrcpyForWindows-Portable.exe
+
+      - name: Automatically Publish EXE Files to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Scrcpy for Windows v1.0.${{ github.run_number }}
+          body: |
+            ## Scrcpy for Windows — Ready to Install & Run
+            All-in-one Windows desktop studio for Android screen mirroring, audio streaming, wireless ADB pairing, virtual controls, APK installation, and file transfer.
+            **Zero extra setup needed** — `scrcpy` and `adb` are pre-bundled inside!
+
+            ### Download Options
+            * **`ScrcpyForWindows-Setup.exe` (Recommended Installer):** Standard 1-click Windows Setup wizard with Desktop & Start Menu shortcuts.
+            * **`ScrcpyForWindows-Portable.exe` (Direct Portable EXE):** Single standalone `.exe` — double-click to run directly without installing.
+          files: |
+            release_out/ScrcpyForWindows-Setup.exe
+            release_out/ScrcpyForWindows-Portable.exe
+          draft: false
+          prerelease: false
