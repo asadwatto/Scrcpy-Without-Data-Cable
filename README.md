@@ -1,43 +1,36 @@
-# Scrcpy for Windows
+# Scrcpy for Windows v2.0
 
 <p align="center">
   <img src="assets/icon.png" width="110" alt="Scrcpy for Windows Icon" />
 </p>
 
 <p align="center">
-  <b>All-in-One Windows Desktop Client for Android Screen Mirroring, Audio Forwarding & Device Control</b><br/>
-  <i>Pre-bundled with Scrcpy & ADB — Just Download, Install, and Run!</i>
+  <b>All-in-One Wireless Android Mirroring, Screen-Off Control & ZArchiver PC⇄Phone Studio</b><br/>
+  <i>Pre-bundled with Scrcpy & ADB — Download, Install, and Run!</i>
 </p>
 
 ---
 
-## Download & Install (For Users)
+## Download & Install
 
-Go to the [**Releases**](../../releases/latest) section on the right side of this GitHub page and download either file:
+Open [**Releases**](../../releases/latest) on the right side of this page and download:
 
-1. **`ScrcpyForWindows-Setup.exe` *(Recommended)*** — Standard Windows Installer. Creates Desktop & Start Menu shortcuts and installs everything automatically.
-2. **`ScrcpyForWindows-Portable.exe`** — Single standalone `.exe` file. Double-click and run immediately with zero installation.
-
-> **No extra downloads needed:** Official `scrcpy` and `adb` binaries are already embedded inside both `.exe` files!
+1. **`ScrcpyForWindows-Setup.exe` *(Recommended)*** — Full Windows Installer with Desktop & Start Menu shortcuts.
+2. **`ScrcpyForWindows-Portable.exe`** — Single standalone `.exe` (no installation needed).
 
 ---
 
-## Key Features
+## v2.0 Highlights
 
-* **Zero CMD / Zero Extra Setup:** Built-in `scrcpy` + `adb` engine works out of the box.
-* **USB & Wireless Mirroring:** 1-click **USB-to-Wi-Fi Auto Switch**, saved Quick Devices list, and **Android 11+ 6-Digit Wireless Pairing**.
-* **Quality & Gaming Profiles:** Instant presets for *Balanced*, *120 FPS Gaming*, *2K Ultra HD Recording*, and *Smooth Wi-Fi*, plus full codec (`H.264` / `H.265` / `AV1`), FPS, bitrate, and audio source controls.
-* **1-Click MP4 Recording & Screenshots:** Record phone screen + internal audio directly to your PC `Videos` folder or capture instant screenshots to `Pictures`.
-* **Floating Side Remote & APK Installer:** Detachable always-on-top remote bar (Home, Back, Recents, Volume, Power), quick text/PIN injection, and 1-click `.apk` installer.
-* **Built-in File Manager & ADB Terminal:** Upload/download files between PC and Android (`/sdcard/`, `Download`, `DCIM`) and run quick diagnostic commands.
-
----
-
-## First-Time Phone Setup
-
-1. On your Android phone, open **Settings > About Phone** and tap **Build Number** 7 times.
-2. Open **Settings > Developer Options** and turn on **USB Debugging** *(Xiaomi/Redmi/Poco users: also enable **USB Debugging (Security settings)**)*.
-3. Connect your phone via USB cable, tap **Allow** on your phone screen, click **Refresh**, and hit **Start Mirroring**!
+* **Auto-Saved Recent IPs & Keep-Alive:** Automatically remembers every wireless IP:Port for 1-click reconnect and keeps Wi-Fi ADB alive even when the phone screen turns off.
+* **Home Wi-Fi Network Radar:** Scans your local Wi-Fi router to list active phones/devices and sends instant Wireless ADB connect / Allow prompts.
+* **ZArchiver Dual-Pane File Manager + Live Preview:**
+  * Color-coded ZArchiver icons (Folders, Images, Videos, APKs, ZIPs, Audio) with file sizes, dates, search filter, and 1-click `.zip` extraction.
+  * **Live Image Preview** sidebar for `.jpg`, `.png`, `.webp`, `.gif`, and `.bmp` photos.
+  * **Real Windows `Ctrl+C` / `Ctrl+V` Copy-Paste** between your Windows Desktop/Folders and your Android phone — works wirelessly just like a USB data cable!
+* **Control Phone Even When Screen is OFF:**
+  * **Mirror (Phone Screen OFF)** mode keeps the physical phone display black while you control everything on PC.
+  * **1-Click Wake & Auto-Unlock** (optional saved PIN), **Lock Phone**, **Scroll Up/Down**, **Next/Prev Reel**, and **PC ⇄ Phone Link/Clipboard Bridge**.
 
 ---
 

@@ -1,9 +1,9 @@
-; Inno Setup Script for Scrcpy for Windows
+; Inno Setup Script for Scrcpy for Windows v2.0
 [Setup]
 AppId={{8F6D3A21-5C9E-4B7A-9D12-3E7B4F8A9012}
 AppName=Scrcpy for Windows
-AppVersion=1.0.0
-AppPublisher=Scrcpy for Windows Open Source
+AppVersion=2.0.0
+AppPublisher=Asad Watto
 DefaultDirName={autopf}\ScrcpyForWindows
 DefaultGroupName=Scrcpy for Windows
 DisableProgramGroupPage=yes
